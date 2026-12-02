@@ -38,6 +38,7 @@ class NvidiaStats:
 class MetricsSnapshot:
     text: str = "⚙ --%  ▤ --%  ◈ --%"
     spotify_text: str = ""
+    spotify_pct: float = 0.0
     status_color: str = "#34d399"
 
 
@@ -294,17 +295,35 @@ class GameOverlay:
         )
         self.stats_lbl.pack(side="top", anchor="w")
 
+        self.spotify_row = tk.Frame(self.frame, bg="#090c10")
+
+        # Drawn Spotify logo (green circle + 3 soundwave arcs)
+        self.sp_logo = tk.Canvas(
+            self.spotify_row, width=16, height=16, bg="#090c10", highlightthickness=0
+        )
+        self.sp_logo.create_oval(1, 1, 15, 15, fill="#1db954", outline="")
+        self.sp_logo.create_arc(3, 4, 13, 12, start=35, extent=110, style="arc", outline="#090c10", width=1.5)
+        self.sp_logo.create_arc(4, 6, 12, 13, start=35, extent=110, style="arc", outline="#090c10", width=1.4)
+        self.sp_logo.create_arc(5, 8, 11, 14, start=35, extent=110, style="arc", outline="#090c10", width=1.2)
+        self.sp_logo.pack(side="left", padx=(0, 6))
+
         self.spotify_lbl = tk.Label(
-            self.frame,
+            self.spotify_row,
             text="",
             fg="#1db954",
             bg="#090c10",
             justify="left",
-            wraplength=520,
             font=("Consolas", 9, "bold"),
         )
+        self.spotify_lbl.pack(side="left", padx=(0, 8))
 
-        for widget in (self.frame, self.dot_lbl, self.stats_lbl, self.spotify_lbl):
+        self.sp_bar = tk.Canvas(
+            self.spotify_row, width=90, height=5, bg="#21262d", highlightthickness=0
+        )
+        self.sp_bar_fill = self.sp_bar.create_rectangle(0, 0, 0, 5, fill="#1db954", width=0)
+        self.sp_bar.pack(side="left", pady=2)
+
+        for widget in (self.frame, self.dot_lbl, self.stats_lbl, self.spotify_row, self.spotify_lbl):
             widget.bind("<Button-1>", self._start_drag)
             widget.bind("<B1-Motion>", self._on_drag)
 
@@ -427,16 +446,16 @@ class GameOverlay:
 
             song = query_spotify_song()
             spotify_line = ""
+            spotify_pct = 0.0
             if song:
                 if song != last_song:
                     last_song = song
                     song_start = time.monotonic()
                 elapsed = int(time.monotonic() - song_start)
                 mins, secs = divmod(elapsed, 60)
-                bar_len = 12
-                pos = min(bar_len - 1, int((elapsed % 210) / 210 * bar_len))
-                bar = "-" * pos + "●" + "~" * (bar_len - 1 - pos)
-                spotify_line = f"🟢 ♫ {song}  {bar} [{mins}:{secs:02d}]"
+                spotify_pct = min(1.0, (elapsed % 210) / 210.0)
+                short_song = song if len(song) <= 32 else song[:29] + "..."
+                spotify_line = f"{short_song} [{mins}:{secs:02d}]"
             else:
                 last_song = None
 
@@ -497,6 +516,7 @@ class GameOverlay:
                 self._snapshot = MetricsSnapshot(
                     text=text,
                     spotify_text=spotify_line,
+                    spotify_pct=spotify_pct,
                     status_color=color,
                 )
 
@@ -517,11 +537,12 @@ class GameOverlay:
         self.stats_lbl.config(fg=text_colors.get(snap.status_color, "#f8fafc"))
         if snap.spotify_text:
             self.spotify_lbl.config(text=snap.spotify_text)
-            if not self.spotify_lbl.winfo_ismapped():
-                self.spotify_lbl.pack(side="top", anchor="w", pady=(2, 0))
+            self.sp_bar.coords(self.sp_bar_fill, 0, 0, int(90 * snap.spotify_pct), 5)
+            if not self.spotify_row.winfo_ismapped():
+                self.spotify_row.pack(side="top", anchor="w", pady=(3, 0))
         else:
-            if self.spotify_lbl.winfo_ismapped():
-                self.spotify_lbl.pack_forget()
+            if self.spotify_row.winfo_ismapped():
+                self.spotify_row.pack_forget()
         self.root.after(250, self._refresh_ui)
 
     def run(self) -> None:
