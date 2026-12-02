@@ -37,6 +37,7 @@ class NvidiaStats:
 @dataclass
 class MetricsSnapshot:
     text: str = "⚙ --%  ▤ --%  ◈ --%"
+    spotify_text: str = ""
     status_color: str = "#34d399"
 
 
@@ -290,9 +291,19 @@ class GameOverlay:
             wraplength=520,
             font=("Consolas", 10, "bold"),
         )
-        self.stats_lbl.pack(side="left")
+        self.stats_lbl.pack(side="top", anchor="w")
 
-        for widget in (self.frame, self.dot_lbl, self.stats_lbl):
+        self.spotify_lbl = tk.Label(
+            self.frame,
+            text="",
+            fg="#1db954",
+            bg="#090c10",
+            justify="left",
+            wraplength=520,
+            font=("Consolas", 9, "bold"),
+        )
+
+        for widget in (self.frame, self.dot_lbl, self.stats_lbl, self.spotify_lbl):
             widget.bind("<Button-1>", self._start_drag)
             widget.bind("<B1-Motion>", self._on_drag)
 
@@ -372,6 +383,8 @@ class GameOverlay:
         psutil.cpu_percent(interval=None)
         last_net = psutil.net_io_counters()
         last_net_time = time.monotonic()
+        last_song: Optional[str] = None
+        song_start = time.monotonic()
 
         while not self._stop_event.is_set():
             cpu_pct = psutil.cpu_percent(interval=None)
@@ -395,6 +408,16 @@ class GameOverlay:
                 bat_str = f"⚡ {plug} {bat.percent:.0f}%"
 
             song = query_spotify_song()
+            spotify_line = ""
+            if song:
+                if song != last_song:
+                    last_song = song
+                    song_start = time.monotonic()
+                elapsed = int(time.monotonic() - song_start)
+                mins, secs = divmod(elapsed, 60)
+                spotify_line = f"🟢 ♫ {song}  [{mins}:{secs:02d}]"
+            else:
+                last_song = None
 
             if self.expanded:
                 ram_used = mem.used / (1024 ** 3)
@@ -409,8 +432,6 @@ class GameOverlay:
                     lines.append(f"◈ GPU : {nv.load_pct:5.1f}%{t}")
                 if bat_str:
                     lines.append(bat_str)
-                if song:
-                    lines.append(f"♫ {song}")
                 lines.append(f"⇅ NET : ↓{dl}  ↑{ul}")
                 lines.append("── Top Processes ──")
                 procs = []
@@ -434,9 +455,6 @@ class GameOverlay:
                 if bat_str:
                     parts.append(bat_str)
                 parts.append(f"↓{dl}")
-                if song:
-                    short_song = song if len(song) <= 28 else song[:25] + "..."
-                    parts.append(f"♫ {short_song}")
                 text = "  ".join(parts)
 
             color = "#34d399"
@@ -457,6 +475,7 @@ class GameOverlay:
                     text = f"{text}\n{self._ai_note}"
                 self._snapshot = MetricsSnapshot(
                     text=text,
+                    spotify_text=spotify_line,
                     status_color=color,
                 )
 
@@ -475,6 +494,13 @@ class GameOverlay:
             "#f85149": "#fecaca",
         }
         self.stats_lbl.config(fg=text_colors.get(snap.status_color, "#f8fafc"))
+        if snap.spotify_text:
+            self.spotify_lbl.config(text=snap.spotify_text)
+            if not self.spotify_lbl.winfo_ismapped():
+                self.spotify_lbl.pack(side="top", anchor="w", pady=(2, 0))
+        else:
+            if self.spotify_lbl.winfo_ismapped():
+                self.spotify_lbl.pack_forget()
         self.root.after(250, self._refresh_ui)
 
     def run(self) -> None:
