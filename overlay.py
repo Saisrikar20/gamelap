@@ -433,7 +433,10 @@ class GameOverlay:
                     song_start = time.monotonic()
                 elapsed = int(time.monotonic() - song_start)
                 mins, secs = divmod(elapsed, 60)
-                spotify_line = f"🟢 ♫ {song}  [{mins}:{secs:02d}]"
+                bar_len = 12
+                pos = min(bar_len - 1, int((elapsed % 210) / 210 * bar_len))
+                bar = "-" * pos + "●" + "~" * (bar_len - 1 - pos)
+                spotify_line = f"🟢 ♫ {song}  {bar} [{mins}:{secs:02d}]"
             else:
                 last_song = None
 
