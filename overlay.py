@@ -254,6 +254,7 @@ class GameOverlay:
 
         self._build_ui()
         self.root.update_idletasks()
+        self._apply_rounded_corners()
         self._apply_click_through(True)
 
         self._worker = threading.Thread(target=self._metrics_loop, daemon=True)
@@ -321,6 +322,23 @@ class GameOverlay:
             x = event.x_root - self._drag_x
             y = event.y_root - self._drag_y
             self.root.geometry(f"+{x}+{y}")
+
+    def _apply_rounded_corners(self) -> None:
+        """Enable Windows 11 native rounded corners via DwmSetWindowAttribute."""
+        try:
+            hwnd = user32.GetParent(self.root.winfo_id())
+            dwmapi = ctypes.windll.dwmapi
+            DWMWA_WINDOW_CORNER_PREFERENCE = 33
+            DWMWCP_ROUND = 2
+            pref = ctypes.c_int(DWMWCP_ROUND)
+            dwmapi.DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                ctypes.byref(pref),
+                ctypes.sizeof(pref),
+            )
+        except Exception:
+            pass
 
     def _apply_click_through(self, enabled: bool) -> None:
         hwnd = ctypes.windll.user32.GetParent(self.root.winfo_id())
