@@ -193,8 +193,8 @@ def query_ollama_eval(summary_text: str) -> str:
     proc_str = ", ".join(f"{p['name']}({p.get('memory_percent', 0):.0f}%)" for p in top_procs)
 
     prompt = (
-        "You are a PC hardware monitor. Based ONLY on these exact numbers, write 1 short sentence (max 12 words) stating if the PC is idle/normal, busy, or hot:\n"
-        f"{summary_text} | Top RAM: {proc_str}"
+        f"Stats: {summary_text}. Top RAM: {proc_str}. "
+        "Give 1 short tip (max 10 words) to free RAM or optimize."
     )
     payload = json.dumps(
         {
@@ -214,7 +214,8 @@ def query_ollama_eval(summary_text: str) -> str:
     try:
         with urllib.request.urlopen(req, timeout=60) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-            return data.get("response", "").strip() or "No response"
+            tip = data.get("response", "").strip()
+            return f"{summary_text} | {tip}" if tip else summary_text
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", errors="ignore")[:80]
         return f"HTTP {exc.code}: {body}"
