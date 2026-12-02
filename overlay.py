@@ -204,7 +204,7 @@ def query_ollama_eval(summary_text: str) -> str:
             "prompt": prompt,
             "stream": False,
             "keep_alive": "10m",
-            "options": {"temperature": 0.1},
+            "options": {"temperature": 0.1, "num_predict": 22},
         }
     ).encode("utf-8")
     req = urllib.request.Request(
@@ -216,7 +216,9 @@ def query_ollama_eval(summary_text: str) -> str:
     try:
         with urllib.request.urlopen(req, timeout=60) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-            tip = data.get("response", "").strip()
+            tip = data.get("response", "").replace("\n", " ").replace("**", "").strip()
+            if len(tip) > 90:
+                tip = tip[:87] + "..."
             return f"{summary_text} | {tip}" if tip else summary_text
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", errors="ignore")[:80]
