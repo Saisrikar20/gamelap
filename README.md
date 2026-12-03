@@ -8,7 +8,7 @@ A modern, lightweight, always-on-top **PySide6** gaming HUD overlay for Windowsâ
 - **Media & Website Detection**:
   - **Spotify**: Drawn Spotify logo, song title, `[MM:SS]` elapsed timer (preserved across pause/resume), and `0â€“100%` progress bar.
   - **Browser Videos**: Automatically detects playing videos in Chrome, Edge, Firefox, Brave, and Opera with website-specific icons (**YouTube**, **Twitch**, **Netflix**, etc.).
-- **Sci-Fi Cockpit HUD (`Ctrl+F12`)**: Full-screen transparent cyan cockpit overlay with segmented telemetry bars, center reticle, active game/app target (`TARGET // ACTIVE APP`), and Top 5 processes.
+- **Expanded Task-Manager View (`Ctrl+F12`)**: Toggle between the compact pill and a full view with RAM GB, upload/download speeds, and Top 5 processes.
 - **Win+G Style Quick Actions**: Instant **Screenshot** (`Ctrl+F4` â†’ `Pictures\GameLap\`) and **Volume Mute** (`Ctrl+F5`).
 - **System Diagnostics (`Ctrl+F11`)**: Instant colored health summary naming exact bottlenecks and top RAM apps (auto-hides after 60s).
 - **System Tray & Auto-Start**: Right-click the green tray icon to toggle visibility, layout, drag mode, Windows Auto-Start, or Quit. Position is saved automatically in `config.json`.
@@ -24,7 +24,7 @@ A modern, lightweight, always-on-top **PySide6** gaming HUD overlay for Windowsâ
 | `Ctrl+F9` | Show / Hide Overlay |
 | `Ctrl+F10` | Toggle **Locked** (click-through) / **Drag** mode |
 | `Ctrl+F11` | Run System Health Diagnostics (auto-hides in 60s) |
-| `Ctrl+F12` | Toggle **Sci-Fi Cockpit HUD** |
+| `Ctrl+F12` | Toggle Compact / Expanded Task-Manager view |
 
 ## Quick Start
 ```powershell
