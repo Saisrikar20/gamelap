@@ -562,12 +562,12 @@ class GameOverlay(QWidget):
 
     def _run_ai_eval(self) -> None:
         with self._lock:
-            self._ai_note = "✦ ..."
+            self._ai_note = "[AI] ..."
             self._ai_note_expires = time.monotonic() + 60.0
             summary = self._eval_context or self._snapshot.text
         result = query_ollama_eval(summary)
         with self._lock:
-            self._ai_note = f"✦ {result}"
+            self._ai_note = f"[AI] {result}"
             self._ai_note_expires = time.monotonic() + 60.0
 
     def _metrics_loop(self) -> None:
@@ -601,7 +601,7 @@ class GameOverlay(QWidget):
             bat_str = ""
             if bat is not None:
                 plug = "AC" if bat.power_plugged else "BAT"
-                bat_str = f"⚡ {plug} {bat.percent:.0f}%"
+                bat_str = f"{plug} {bat.percent:.0f}%"
 
             song = query_spotify_song()
             spotify_line = ""
