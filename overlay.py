@@ -18,7 +18,7 @@ from typing import List, Optional
 
 import psutil
 from PySide6.QtCore import QPoint, QRectF, Qt, QTimer
-from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPen, QPixmap
+from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -388,6 +388,107 @@ class SpotifyLogo(QWidget):
         p.drawArc(QRectF(5.0, 9.0, 6.0, 4.0), 35 * 16, 110 * 16)
 
 
+class CockpitHud(QWidget):
+    """Full-screen transparent Sci-Fi Cockpit HUD (Elite Dangerous style)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setWindowFlags(
+            Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
+        )
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.cpu = 0.0
+        self.ram = 0.0
+        self.gpu = 0.0
+        self.gpu_temp = 0.0
+        self.bat = ""
+        self.net = ""
+        self.song = ""
+        self.procs: List[str] = []
+
+    def update_data(
+        self,
+        cpu: float,
+        ram: float,
+        gpu: float,
+        gpu_temp: float,
+        bat: str,
+        net: str,
+        song: str,
+        procs: List[str],
+    ) -> None:
+        self.cpu = cpu
+        self.ram = ram
+        self.gpu = gpu
+        self.gpu_temp = gpu_temp
+        self.bat = bat
+        self.net = net
+        self.song = song
+        self.procs = procs
+        self.update()
+
+    def _draw_panel(self, p: QPainter, x: int, y: int, w: int, h: int, title: str) -> None:
+        p.setBrush(QColor(8, 16, 24, 175))
+        p.setPen(QPen(QColor(34, 211, 238, 190), 1.5))
+        p.drawRect(x, y, w, h)
+        p.setPen(QPen(QColor(34, 211, 238, 255), 2))
+        p.drawLine(x, y + 24, x + w, y + 24)
+        p.setFont(QFont("Consolas", 10, QFont.Bold))
+        p.setPen(QColor("#22d3ee"))
+        p.drawText(x + 10, y + 17, title)
+
+    def _draw_segments(self, p: QPainter, x: int, y: int, pct: float, label: str) -> None:
+        p.setFont(QFont("Consolas", 9, QFont.Bold))
+        p.setPen(QColor("#cffafe"))
+        p.drawText(x, y, label)
+        segs = 14
+        filled = int(round(max(0.0, min(100.0, pct)) / 100.0 * segs))
+        for i in range(segs):
+            col = QColor("#22d3ee") if i < filled else QColor(34, 211, 238, 45)
+            p.fillRect(x + 115 + i * 11, y - 9, 8, 10, col)
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        w, h = self.width(), self.height()
+        cx, cy = w // 2, h // 2
+
+        # Center sci-fi cockpit arcs
+        p.setPen(QPen(QColor(34, 211, 238, 140), 2.5))
+        p.drawArc(cx - 220, cy - 220, 440, 440, 145 * 16, 70 * 16)
+        p.drawArc(cx - 220, cy - 220, 440, 440, -35 * 16, 70 * 16)
+        p.setPen(QPen(QColor(34, 211, 238, 90), 1.2))
+        p.drawEllipse(cx - 42, cy - 42, 84, 84)
+        p.drawLine(cx - 56, cy, cx - 22, cy)
+        p.drawLine(cx + 22, cy, cx + 56, cy)
+
+        # Top-Left: SYSTEM
+        self._draw_panel(p, 28, 28, 300, 128, "SYSTEM TELEMETRY")
+        self._draw_segments(p, 40, 56, self.cpu, f"CPU  {self.cpu:4.0f}%")
+        self._draw_segments(p, 40, 80, self.ram, f"RAM  {self.ram:4.0f}%")
+        self._draw_segments(p, 40, 104, self.gpu, f"GPU  {self.gpu:4.0f}%")
+        p.setFont(QFont("Consolas", 9))
+        p.setPen(QColor("#67e8f9"))
+        p.drawText(40, 134, f"TEMP: {self.gpu_temp:.0f}°C   PWR: {self.bat or 'AC'}")
+
+        # Top-Right: COMMS / SPOTIFY
+        self._draw_panel(p, w - 348, 28, 320, 96, "COMMS // SPOTIFY")
+        p.setFont(QFont("Consolas", 9))
+        p.setPen(QColor("#a5f3fc"))
+        p.drawText(w - 336, 58, f"> {self.song or 'No active track'}")
+        p.setPen(QColor("#67e8f9"))
+        p.drawText(w - 336, 82, f"> NET: {self.net}")
+        p.drawText(w - 336, 106, "> Ctrl+F12: Close Cockpit HUD")
+
+        # Bottom-Right: PROCESSES
+        self._draw_panel(p, w - 348, h - 178, 320, 150, "ACTIVE PROCESSES")
+        p.setFont(QFont("Consolas", 9))
+        p.setPen(QColor("#cffafe"))
+        for idx, line in enumerate(self.procs[:5]):
+            p.drawText(w - 336, h - 130 + idx * 22, line)
+
+
 class GameOverlay(QWidget):
     def __init__(self) -> None:
         super().__init__()
@@ -418,6 +519,7 @@ class GameOverlay(QWidget):
 
         self._build_ui()
         self._build_tray()
+        self.cockpit = CockpitHud()
         self.show()
         self._apply_click_through(True)
 
@@ -590,6 +692,12 @@ class GameOverlay(QWidget):
 
     def _toggle_expanded(self) -> None:
         self.expanded = not self.expanded
+        if self.expanded:
+            screen = QApplication.primaryScreen().geometry()
+            self.cockpit.setGeometry(screen)
+            self.cockpit.show()
+        else:
+            self.cockpit.hide()
 
     def _toggle_drag(self) -> None:
         self.click_through = not self.click_through
@@ -658,7 +766,7 @@ class GameOverlay(QWidget):
 
         f12 = ctrl and bool(user32.GetAsyncKeyState(VK_F12) & 0x8000)
         if f12 and not self._f12_down and self.visible_state:
-            self.expanded = not self.expanded
+            self._toggle_expanded()
         self._f12_down = f12
 
     def _run_ai_eval(self) -> None:
@@ -812,12 +920,18 @@ class GameOverlay(QWidget):
         with self._lock:
             snap = self._snapshot
         if self.expanded:
-            self.compact_row.hide()
-            self.stats_lbl.setText(snap.text)
-            self.stats_lbl.show()
-        else:
-            self.compact_row.show()
-            self.stats_lbl.hide()
+            self.cockpit.update_data(
+                cpu=psutil.cpu_percent(interval=None),
+                ram=psutil.virtual_memory().percent,
+                gpu=0.0,
+                gpu_temp=0.0,
+                bat=snap.chips.get("bat", "") if snap.chips else "",
+                net=snap.chips.get("net", "") if snap.chips else "",
+                song=snap.spotify_text,
+                procs=[l.strip() for l in snap.text.splitlines() if "MB" in l or "%" in l][:5],
+            )
+        self.compact_row.show()
+        self.stats_lbl.hide()
 
         if snap.ai_line:
             self.ai_lbl.setText(snap.ai_line)
