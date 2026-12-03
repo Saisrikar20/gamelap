@@ -446,6 +446,50 @@ class VectorIcon(QWidget):
             p.drawLine(10, 8, 7, 11)
 
 
+def make_btn_icon(kind: str) -> QIcon:
+    """Create crisp 14x14 monochrome vector QIcon for toolbar buttons."""
+    pix = QPixmap(14, 14)
+    pix.fill(Qt.transparent)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.Antialiasing)
+    pen = QPen(QColor("#e2e8f0"), 1.4, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+    p.setPen(pen)
+    p.setBrush(QColor("#e2e8f0"))
+
+    if kind == "prev":
+        p.drawRect(2, 3, 1.5, 8)
+        p.drawPolygon([QPoint(11, 3), QPoint(11, 11), QPoint(5, 7)])
+    elif kind == "play":
+        p.drawPolygon([QPoint(3, 3), QPoint(3, 11), QPoint(8, 7)])
+        p.drawRect(9.5, 3.5, 1.5, 7)
+    elif kind == "next":
+        p.drawPolygon([QPoint(3, 3), QPoint(3, 11), QPoint(9, 7)])
+        p.drawRect(10.5, 3, 1.5, 8)
+    elif kind == "mute":
+        p.drawPolygon([QPoint(2, 5), QPoint(5, 5), QPoint(8, 2.5), QPoint(8, 11.5), QPoint(5, 9), QPoint(2, 9)])
+        p.setPen(QPen(QColor("#f87171"), 1.5, Qt.SolidLine, Qt.RoundCap))
+        p.drawLine(10, 5, 13, 9)
+        p.drawLine(13, 5, 10, 9)
+    elif kind == "cap":
+        p.setBrush(Qt.NoBrush)
+        p.drawRoundedRect(QRectF(1.5, 3.5, 11, 8), 1.5, 1.5)
+        p.drawEllipse(QRectF(5, 5.5, 4, 4))
+    elif kind == "eval":
+        p.setBrush(Qt.NoBrush)
+        p.drawPolyline([QPoint(1, 7), QPoint(4, 7), QPoint(6, 3), QPoint(8, 11), QPoint(10, 7), QPoint(13, 7)])
+    elif kind == "exp":
+        p.setBrush(Qt.NoBrush)
+        p.drawRect(2, 2, 10, 10)
+        p.drawLine(2, 5, 12, 5)
+    elif kind == "lock":
+        p.setBrush(Qt.NoBrush)
+        p.drawRoundedRect(QRectF(3, 6, 8, 6), 1.5, 1.5)
+        p.drawArc(QRectF(4.5, 2, 5, 6), 0, 180 * 16)
+
+    p.end()
+    return QIcon(pix)
+
+
 class SpotifyLogo(QWidget):
     """Crisp anti-aliased media source logo (Spotify or Browser Video)."""
 
@@ -660,17 +704,20 @@ class GameOverlay(QWidget):
             "QPushButton:hover { background: rgba(56,189,248,0.25); border-color: #38bdf8; }"
         )
         actions = [
-            ("|<", lambda: send_media_key(VK_MEDIA_PREV_TRACK)),
-            (">/||", lambda: send_media_key(VK_MEDIA_PLAY_PAUSE)),
-            (">|", lambda: send_media_key(VK_MEDIA_NEXT_TRACK)),
-            ("MUTE", lambda: send_media_key(VK_VOLUME_MUTE)),
-            ("CAP", self._take_screenshot),
-            ("EVAL", lambda: threading.Thread(target=self._run_ai_eval, daemon=True).start()),
-            ("EXP", self._toggle_expanded),
-            ("LOCK", self._toggle_drag),
+            ("prev", "Previous Track (Ctrl+F6)", lambda: send_media_key(VK_MEDIA_PREV_TRACK)),
+            ("play", "Play / Pause (Ctrl+F8)", lambda: send_media_key(VK_MEDIA_PLAY_PAUSE)),
+            ("next", "Next Track (Ctrl+F7)", lambda: send_media_key(VK_MEDIA_NEXT_TRACK)),
+            ("mute", "Mute Volume (Ctrl+F5)", lambda: send_media_key(VK_VOLUME_MUTE)),
+            ("cap", "Screenshot (Ctrl+F4)", self._take_screenshot),
+            ("eval", "System Diagnostics (Ctrl+F11)", lambda: threading.Thread(target=self._run_ai_eval, daemon=True).start()),
+            ("exp", "Expand / Compact (Ctrl+F12)", self._toggle_expanded),
+            ("lock", "Lock Click-Through (Ctrl+F10)", self._toggle_drag),
         ]
-        for label, cb in actions:
-            b = QPushButton(label, self.toolbar_row)
+        for kind, tip, cb in actions:
+            b = QPushButton(self.toolbar_row)
+            b.setIcon(make_btn_icon(kind))
+            b.setToolTip(tip)
+            b.setFixedSize(26, 22)
             b.setStyleSheet(btn_style)
             b.clicked.connect(cb)
             tb_layout.addWidget(b)
