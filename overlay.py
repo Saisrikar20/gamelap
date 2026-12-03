@@ -290,15 +290,8 @@ def query_browser_media() -> Optional[Tuple[str, str]]:
         low = title.lower()
         if not title or not any(k in low for k in media_keywords):
             return True
-        site = exe_path or "browser"
-        if "youtube" in low:
-            site = "youtube"
-        elif "twitch" in low:
-            site = "twitch"
-        elif "netflix" in low:
-            site = "netflix"
-        elif "prime video" in low:
-            site = "prime"
+        domain = _guess_domain(title)
+        site = f"dom:{domain}" if domain else (exe_path or "browser")
         for suffix in (" - Google Chrome", " - Microsoft Edge", " - Mozilla Firefox", " - Brave", " - Opera"):
             if title.endswith(suffix):
                 title = title[: -len(suffix)]
@@ -494,6 +487,48 @@ def make_btn_icon(kind: str) -> QIcon:
     return QIcon(pix)
 
 
+_FAVICON_CACHE: dict[str, Optional[QPixmap]] = {}
+
+
+def _guess_domain(title: str) -> Optional[str]:
+    low = title.lower()
+    known = {
+        "youtube": "youtube.com",
+        "twitch": "twitch.tv",
+        "netflix": "netflix.com",
+        "prime video": "primevideo.com",
+        "hotstar": "hotstar.com",
+        "crunchyroll": "crunchyroll.com",
+        "vimeo": "vimeo.com",
+        "soundcloud": "soundcloud.com",
+        "spotify": "spotify.com",
+    }
+    for k, dom in known.items():
+        if k in low:
+            return dom
+    return None
+
+
+def _get_favicon(domain: str) -> Optional[QPixmap]:
+    if domain in _FAVICON_CACHE:
+        return _FAVICON_CACHE[domain]
+    _FAVICON_CACHE[domain] = None
+
+    def _download() -> None:
+        try:
+            url = f"https://www.google.com/s2/favicons?domain={domain}&sz=32"
+            with urllib.request.urlopen(url, timeout=3) as resp:
+                data = resp.read()
+            pix = QPixmap()
+            if pix.loadFromData(data):
+                _FAVICON_CACHE[domain] = pix
+        except Exception:
+            pass
+
+    threading.Thread(target=_download, daemon=True).start()
+    return None
+
+
 class SpotifyLogo(QWidget):
     """Crisp anti-aliased media source logo (Spotify or Browser Video)."""
 
@@ -524,27 +559,16 @@ class SpotifyLogo(QWidget):
             pen.setWidthF(1.1)
             p.setPen(pen)
             p.drawArc(QRectF(5.0, 9.0, 6.0, 4.0), 35 * 16, 110 * 16)
-        elif self.source == "youtube":
-            p.setBrush(QColor("#ff0000"))
+        elif self.source.startswith("dom:"):
+            pix = _get_favicon(self.source[4:])
+            if pix is not None:
+                p.drawPixmap(0, 0, 16, 16, pix)
+                return
+            p.setBrush(QColor("#38bdf8"))
             p.setPen(Qt.NoPen)
-            p.drawRoundedRect(QRectF(1, 2.5, 14, 11), 3, 3)
-            p.setBrush(QColor("#ffffff"))
+            p.drawRoundedRect(QRectF(1, 2, 14, 12), 3, 3)
+            p.setBrush(QColor("#0b0f14"))
             p.drawPolygon([QPoint(6, 5), QPoint(6, 11), QPoint(11, 8)])
-        elif self.source == "twitch":
-            p.setBrush(QColor("#9146ff"))
-            p.setPen(Qt.NoPen)
-            p.drawRoundedRect(QRectF(1, 1, 14, 14), 3, 3)
-            p.setBrush(QColor("#ffffff"))
-            p.drawRect(5, 5, 2, 5)
-            p.drawRect(9, 5, 2, 5)
-        elif self.source == "netflix":
-            p.setBrush(QColor("#e50914"))
-            p.setPen(Qt.NoPen)
-            p.drawRoundedRect(QRectF(1, 1, 14, 14), 3, 3)
-            p.setPen(QPen(QColor("#ffffff"), 1.6, Qt.SolidLine, Qt.RoundCap))
-            p.drawLine(5, 12, 5, 4)
-            p.drawLine(5, 4, 11, 12)
-            p.drawLine(11, 12, 11, 4)
         else:
             if self.source.lower().endswith(".exe") and os.path.isfile(self.source):
                 icon = QFileIconProvider().icon(QFileInfo(self.source))
