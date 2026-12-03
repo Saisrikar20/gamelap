@@ -26,12 +26,4 @@ python overlay.py
 
 *(Optional for `F11` AI Eval: install [Ollama](https://ollama.com) and run `ollama pull qwen2.5:0.5b`.)*
 
-## Native Rust Version (`gamelap_rs/`)
-A native Win32 Rust implementation is included in `gamelap_rs/` (requires Visual Studio C++ Build Tools):
-```powershell
-cd gamelap_rs
-cargo build --release
-.\target\release\gamelap_rs.exe
-```
-
 > **Tip:** Run games in **Borderless Windowed** mode so Windows can composite the overlay on top of the game.
