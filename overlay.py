@@ -682,7 +682,7 @@ class GameOverlay(QWidget):
 
         self.sp_bar = QProgressBar(self.spotify_row)
         self.sp_bar.setFixedSize(72, 4)
-        self.sp_bar.setRange(0, 0)
+        self.sp_bar.setRange(0, 100)
         self.sp_bar.setTextVisible(False)
         self.sp_bar.setStyleSheet(
             "QProgressBar { background: rgba(255,255,255,0.12); border-radius: 2px; border: none; }"
