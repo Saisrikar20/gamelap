@@ -17,10 +17,11 @@ from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
 import psutil
-from PySide6.QtCore import QPoint, QRectF, Qt, QTimer
+from PySide6.QtCore import QFileInfo, QPoint, QRectF, Qt, QTimer
 from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
+    QFileIconProvider,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -257,12 +258,12 @@ def query_browser_media() -> Optional[Tuple[str, str]]:
         "brave.exe": "Brave",
         "opera.exe": "Opera",
     }
-    pid_to_app = {
-        p.info["pid"]: browsers[(p.info.get("name") or "").lower()]
-        for p in psutil.process_iter(["pid", "name"])
-        if (p.info.get("name") or "").lower() in browsers
-    }
-    if not pid_to_app:
+    pid_to_exe = {}
+    for p in psutil.process_iter(["pid", "name", "exe"]):
+        name = (p.info.get("name") or "").lower()
+        if name in browsers:
+            pid_to_exe[p.info["pid"]] = p.info.get("exe") or ""
+    if not pid_to_exe:
         return None
 
     ignore = ("new tab", "settings", "extensions", "downloads", "history", "blank")
@@ -274,8 +275,8 @@ def query_browser_media() -> Optional[Tuple[str, str]]:
             return True
         pid = wintypes.DWORD()
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-        app_name = pid_to_app.get(pid.value)
-        if not app_name:
+        exe_path = pid_to_exe.get(pid.value)
+        if exe_path is None:
             return True
         length = user32.GetWindowTextLengthW(hwnd)
         if length <= 0:
@@ -286,7 +287,7 @@ def query_browser_media() -> Optional[Tuple[str, str]]:
         low = title.lower()
         if not title or any(ig in low for ig in ignore):
             return True
-        site = "browser"
+        site = exe_path or "browser"
         if "youtube" in low:
             site = "youtube"
         elif "twitch" in low:
@@ -542,11 +543,15 @@ class SpotifyLogo(QWidget):
             p.drawLine(5, 4, 11, 12)
             p.drawLine(11, 12, 11, 4)
         else:
-            p.setBrush(QColor("#38bdf8"))
-            p.setPen(Qt.NoPen)
-            p.drawRoundedRect(QRectF(1, 2, 14, 12), 3, 3)
-            p.setBrush(QColor("#0b0f14"))
-            p.drawPolygon([QPoint(6, 5), QPoint(6, 11), QPoint(11, 8)])
+            if self.source.lower().endswith(".exe") and os.path.isfile(self.source):
+                icon = QFileIconProvider().icon(QFileInfo(self.source))
+                icon.paint(p, 0, 0, 16, 16)
+            else:
+                p.setBrush(QColor("#38bdf8"))
+                p.setPen(Qt.NoPen)
+                p.drawRoundedRect(QRectF(1, 2, 14, 12), 3, 3)
+                p.setBrush(QColor("#0b0f14"))
+                p.drawPolygon([QPoint(6, 5), QPoint(6, 11), QPoint(11, 8)])
 
 
 class GameOverlay(QWidget):
