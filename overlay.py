@@ -2,6 +2,7 @@ import ctypes
 import ctypes.wintypes as wintypes
 import json
 import os
+import socket
 import subprocess
 import sys
 import threading
@@ -13,13 +14,15 @@ from typing import List, Optional
 
 import psutil
 from PySide6.QtCore import QPoint, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QMenu,
     QProgressBar,
+    QSystemTrayIcon,
     QVBoxLayout,
     QWidget,
 )
@@ -28,13 +31,18 @@ from PySide6.QtWidgets import (
 GWL_EXSTYLE = -20
 WS_EX_LAYERED = 0x00080000
 WS_EX_TRANSPARENT = 0x00000020
+VK_F6 = 0x75
+VK_F7 = 0x76
 VK_F8 = 0x77
 VK_F9 = 0x78
 VK_F10 = 0x79
 VK_F11 = 0x7A
 VK_F12 = 0x7B
+VK_MEDIA_NEXT_TRACK = 0xB0
+VK_MEDIA_PREV_TRACK = 0xB1
 VK_MEDIA_PLAY_PAUSE = 0xB3
 KEYEVENTF_KEYUP = 0x0002
+CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
 
 user32 = ctypes.windll.user32
 
@@ -78,10 +86,20 @@ def query_nvidia_gpu() -> Optional[NvidiaStats]:
         return None
 
 
-def toggle_media_play_pause() -> None:
-    """Send global Media Play/Pause key (controls Spotify/media players)."""
-    user32.keybd_event(VK_MEDIA_PLAY_PAUSE, 0, 0, 0)
-    user32.keybd_event(VK_MEDIA_PLAY_PAUSE, 0, KEYEVENTF_KEYUP, 0)
+def send_media_key(vk: int) -> None:
+    """Send global media key (Play/Pause, Next, Prev)."""
+    user32.keybd_event(vk, 0, 0, 0)
+    user32.keybd_event(vk, 0, KEYEVENTF_KEYUP, 0)
+
+
+def measure_ping_ms() -> Optional[int]:
+    """Measure TCP latency to 1.1.1.1:443 in ms."""
+    try:
+        t0 = time.monotonic()
+        with socket.create_connection(("1.1.1.1", 443), timeout=1.5):
+            return int((time.monotonic() - t0) * 1000)
+    except Exception:
+        return None
 
 
 def query_spotify_song() -> Optional[str]:
@@ -262,11 +280,13 @@ class GameOverlay(QWidget):
             Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
         )
         self.setAttribute(Qt.WA_TranslucentBackground)
-        self.move(14, 14)
+        self._load_position()
 
         self.visible_state = True
         self.click_through = True
         self.expanded = False
+        self._f6_down = False
+        self._f7_down = False
         self._f8_down = False
         self._f9_down = False
         self._f10_down = False
@@ -282,6 +302,7 @@ class GameOverlay(QWidget):
         self._stop_event = threading.Event()
 
         self._build_ui()
+        self._build_tray()
         self.show()
         self._apply_click_through(True)
 
@@ -353,6 +374,66 @@ class GameOverlay(QWidget):
 
         self._set_card_style("#34d399")
 
+    def _load_position(self) -> None:
+        try:
+            with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            self.move(int(data.get("x", 14)), int(data.get("y", 14)))
+        except Exception:
+            self.move(14, 14)
+
+    def _save_position(self) -> None:
+        try:
+            pos = self.pos()
+            with open(CONFIG_PATH, "w", encoding="utf-8") as f:
+                json.dump({"x": pos.x(), "y": pos.y()}, f)
+        except Exception:
+            pass
+
+    def _build_tray(self) -> None:
+        pix = QPixmap(16, 16)
+        pix.fill(Qt.transparent)
+        p = QPainter(pix)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setBrush(QColor("#34d399"))
+        p.setPen(Qt.NoPen)
+        p.drawEllipse(2, 2, 12, 12)
+        p.end()
+
+        self.tray = QSystemTrayIcon(QIcon(pix), self)
+        menu = QMenu()
+        act_toggle = QAction("Show / Hide (F9)", self)
+        act_toggle.triggered.connect(self._toggle_visible)
+        act_expand = QAction("Compact / Expanded (F12)", self)
+        act_expand.triggered.connect(self._toggle_expanded)
+        act_drag = QAction("Lock / Drag (F10)", self)
+        act_drag.triggered.connect(self._toggle_drag)
+        act_quit = QAction("Quit", self)
+        act_quit.triggered.connect(QApplication.quit)
+        menu.addAction(act_toggle)
+        menu.addAction(act_expand)
+        menu.addAction(act_drag)
+        menu.addSeparator()
+        menu.addAction(act_quit)
+        self.tray.setContextMenu(menu)
+        self.tray.setToolTip("GameLap Overlay")
+        self.tray.show()
+
+    def _toggle_visible(self) -> None:
+        self.visible_state = not self.visible_state
+        if self.visible_state:
+            self.show()
+            self._apply_click_through(self.click_through)
+        else:
+            self.hide()
+
+    def _toggle_expanded(self) -> None:
+        self.expanded = not self.expanded
+
+    def _toggle_drag(self) -> None:
+        self.click_through = not self.click_through
+        self._apply_click_through(self.click_through)
+
     def _set_card_style(self, border_color: str) -> None:
         self.card.setStyleSheet(
             f"#card {{ background-color: rgba(11, 15, 20, 225); "
@@ -377,26 +458,34 @@ class GameOverlay(QWidget):
         if not self.click_through and self._drag_pos is not None:
             self.move(event.globalPosition().toPoint() - self._drag_pos)
 
+    def mouseReleaseEvent(self, event) -> None:
+        if not self.click_through and event.button() == Qt.LeftButton:
+            self._save_position()
+
     def _poll_hotkeys(self) -> None:
+        f6 = bool(user32.GetAsyncKeyState(VK_F6) & 0x8000)
+        if f6 and not self._f6_down:
+            send_media_key(VK_MEDIA_PREV_TRACK)
+        self._f6_down = f6
+
+        f7 = bool(user32.GetAsyncKeyState(VK_F7) & 0x8000)
+        if f7 and not self._f7_down:
+            send_media_key(VK_MEDIA_NEXT_TRACK)
+        self._f7_down = f7
+
         f8 = bool(user32.GetAsyncKeyState(VK_F8) & 0x8000)
         if f8 and not self._f8_down:
-            toggle_media_play_pause()
+            send_media_key(VK_MEDIA_PLAY_PAUSE)
         self._f8_down = f8
 
         f9 = bool(user32.GetAsyncKeyState(VK_F9) & 0x8000)
         if f9 and not self._f9_down:
-            self.visible_state = not self.visible_state
-            if self.visible_state:
-                self.show()
-                self._apply_click_through(self.click_through)
-            else:
-                self.hide()
+            self._toggle_visible()
         self._f9_down = f9
 
         f10 = bool(user32.GetAsyncKeyState(VK_F10) & 0x8000)
         if f10 and not self._f10_down and self.visible_state:
-            self.click_through = not self.click_through
-            self._apply_click_through(self.click_through)
+            self._toggle_drag()
         self._f10_down = f10
 
         f11 = bool(user32.GetAsyncKeyState(VK_F11) & 0x8000)
@@ -425,6 +514,8 @@ class GameOverlay(QWidget):
         last_net_time = time.monotonic()
         last_song: Optional[str] = None
         song_start = time.monotonic()
+        last_ping_time = 0.0
+        ping_ms: Optional[int] = None
 
         while not self._stop_event.is_set():
             cpu_pct = psutil.cpu_percent(interval=None)
@@ -434,6 +525,9 @@ class GameOverlay(QWidget):
             nv = query_nvidia_gpu()
 
             now = time.monotonic()
+            if now - last_ping_time >= 5.0:
+                ping_ms = measure_ping_ms()
+                last_ping_time = now
             dt = max(now - last_net_time, 0.1)
             net = psutil.net_io_counters()
             dl = format_rate_short((net.bytes_recv - last_net.bytes_recv) / dt)
@@ -497,6 +591,8 @@ class GameOverlay(QWidget):
                 if bat_str:
                     parts.append(bat_str)
                 parts.append(f"↓{dl}")
+                if ping_ms is not None:
+                    parts.append(f"{ping_ms}ms")
                 text = "  •  ".join(parts)
 
             color = "#34d399"
