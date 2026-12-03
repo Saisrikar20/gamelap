@@ -3,6 +3,7 @@ import ctypes.wintypes as wintypes
 import json
 import mmap
 import os
+import signal
 import socket
 import struct
 import subprocess
@@ -689,6 +690,7 @@ class GameOverlay(QWidget):
 
 
 if __name__ == "__main__":
+    signal.signal(signal.SIGINT, lambda *_: QApplication.quit())
     app = QApplication(sys.argv)
     hud = GameOverlay()
     sys.exit(app.exec())
