@@ -429,14 +429,32 @@ class CockpitHud(QWidget):
         self.update()
 
     def _draw_panel(self, p: QPainter, x: int, y: int, w: int, h: int, title: str) -> None:
-        p.setBrush(QColor(8, 16, 24, 175))
-        p.setPen(QPen(QColor(34, 211, 238, 190), 1.5))
-        p.drawRect(x, y, w, h)
-        p.setPen(QPen(QColor(34, 211, 238, 255), 2))
-        p.drawLine(x, y + 24, x + w, y + 24)
-        p.setFont(QFont("Consolas", 10, QFont.Bold))
-        p.setPen(QColor("#22d3ee"))
-        p.drawText(x + 10, y + 17, title)
+        c = 10  # 45-degree chamfered corner
+        poly = QPolygonF([
+            QPointF(x + c, y),
+            QPointF(x + w, y),
+            QPointF(x + w, y + h - c),
+            QPointF(x + w - c, y + h),
+            QPointF(x, y + h),
+            QPointF(x, y + c),
+        ])
+        p.setBrush(QColor(10, 14, 22, 195))
+        p.setPen(QPen(QColor(0, 229, 255, 75), 1))
+        p.drawPolygon(poly)
+
+        # Bright L-shaped corner brackets
+        p.setPen(QPen(QColor(0, 229, 255, 240), 2))
+        p.drawLine(x + c, y, x + c + 14, y)
+        p.drawLine(x, y + c, x, y + c + 14)
+        p.drawLine(x + w - 14, y + h, x + w - c, y + h)
+        p.drawLine(x + w, y + h - c - 14, x + w, y + h - c)
+
+        # Header divider + tracked uppercase label
+        p.setPen(QPen(QColor(0, 229, 255, 90), 1))
+        p.drawLine(x + 8, y + 23, x + w - 8, y + 23)
+        p.setFont(QFont("Consolas", 9, QFont.Bold))
+        p.setPen(QColor("#8aa4b8"))
+        p.drawText(x + 14, y + 16, title)
 
     def _draw_segments(self, p: QPainter, x: int, y: int, pct: float, label: str) -> None:
         p.setFont(QFont("Consolas", 9, QFont.Bold))
