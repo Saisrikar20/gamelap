@@ -755,8 +755,10 @@ class GameOverlay(QWidget):
             screen = QApplication.primaryScreen().geometry()
             self.cockpit.setGeometry(screen)
             self.cockpit.show()
+            self.hide()
         else:
             self.cockpit.hide()
+            self.show()
 
     def _toggle_drag(self) -> None:
         self.click_through = not self.click_through
@@ -979,15 +981,31 @@ class GameOverlay(QWidget):
         with self._lock:
             snap = self._snapshot
         if self.expanded:
+            gpu_pct = 0.0
+            gpu_temp = 0.0
+            if snap.chips and "gpu" in snap.chips:
+                g_parts = snap.chips["gpu"].replace("%", "").replace("°", "").split()
+                if g_parts:
+                    try:
+                        gpu_pct = float(g_parts[0])
+                        if len(g_parts) > 1:
+                            gpu_temp = float(g_parts[1])
+                    except ValueError:
+                        pass
+            proc_lines = [
+                l.strip()
+                for l in snap.text.splitlines()
+                if l.startswith("  ") and "RAM" in l
+            ][:5]
             self.cockpit.update_data(
                 cpu=psutil.cpu_percent(interval=None),
                 ram=psutil.virtual_memory().percent,
-                gpu=0.0,
-                gpu_temp=0.0,
+                gpu=gpu_pct,
+                gpu_temp=gpu_temp,
                 bat=snap.chips.get("bat", "") if snap.chips else "",
                 net=snap.chips.get("net", "") if snap.chips else "",
                 song=snap.spotify_text,
-                procs=[l.strip() for l in snap.text.splitlines() if "MB" in l or "%" in l][:5],
+                procs=proc_lines,
             )
         self.compact_row.show()
         self.stats_lbl.hide()
