@@ -266,7 +266,10 @@ def query_browser_media() -> Optional[Tuple[str, str]]:
     if not pid_to_exe:
         return None
 
-    ignore = ("new tab", "settings", "extensions", "downloads", "history", "blank")
+    media_keywords = (
+        "youtube", "twitch", "netflix", "prime video", "hotstar",
+        "crunchyroll", "vimeo", "soundcloud", "spotify", "▶", "watch ", "episode", "live"
+    )
     found: List[Tuple[str, str]] = []
     WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
@@ -285,7 +288,7 @@ def query_browser_media() -> Optional[Tuple[str, str]]:
         user32.GetWindowTextW(hwnd, buf, length + 1)
         title = buf.value.strip()
         low = title.lower()
-        if not title or any(ig in low for ig in ignore):
+        if not title or not any(k in low for k in media_keywords):
             return True
         site = exe_path or "browser"
         if "youtube" in low:
