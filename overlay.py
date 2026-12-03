@@ -493,26 +493,53 @@ class CockpitHud(QWidget):
             p.drawLine(tx, cy - 8, tx, cy + 8)
 
         # Center sci-fi cockpit arcs & reticle
-        p.setPen(QPen(QColor(34, 211, 238, 170), 2.5))
-        p.drawArc(cx - 230, cy - 210, 460, 420, 145 * 16, 70 * 16)
-        p.drawArc(cx - 230, cy - 210, 460, 420, -35 * 16, 70 * 16)
-        p.setPen(QPen(QColor(34, 211, 238, 120), 1.4))
+        p.setPen(QPen(QColor(34, 211, 238, 185), 2.5))
+        p.drawArc(cx - 240, cy - 210, 480, 420, 145 * 16, 70 * 16)
+        p.drawArc(cx - 240, cy - 210, 480, 420, -35 * 16, 70 * 16)
+        p.setFont(QFont("Consolas", 8, QFont.Bold))
+        p.setPen(QColor("#67e8f9"))
+        p.drawText(cx + 215, cy - 125, "■ PRIMARY 2")
+        p.drawText(cx + 215, cy + 135, "D - SCANNER")
+
+        p.setPen(QPen(QColor(34, 211, 238, 130), 1.4))
         p.drawEllipse(cx - 38, cy - 38, 76, 76)
         p.drawLine(cx - 52, cy, cx - 18, cy)
         p.drawLine(cx + 18, cy, cx + 52, cy)
 
-        # Top-Left: COMMS (Spotify)
-        self._draw_panel(p, 28, 24, 310, 74, "COMMS // SPOTIFY")
+        # Top-Left: Angled COMMS (Spotify)
+        comms_poly = QPolygonF([
+            QPointF(28, 20),
+            QPointF(340, 42),
+            QPointF(340, 94),
+            QPointF(28, 72),
+        ])
+        p.setBrush(QColor(10, 14, 22, 185))
+        p.setPen(QPen(QColor(0, 229, 255, 180), 1.5))
+        p.drawPolygon(comms_poly)
+        p.setFont(QFont("Consolas", 9, QFont.Bold))
+        p.setPen(QColor("#22d3ee"))
+        p.drawText(40, 42, "COMMS // SPOTIFY")
         p.setFont(QFont("Consolas", 9))
         p.setPen(QColor("#a5f3fc"))
-        p.drawText(40, 72, f"> {self.song or 'No active track'}")
+        p.drawText(40, 68, f"> {self.song or 'No active track'}")
 
-        # Top-Right: INFO (Network & Hotkeys)
-        self._draw_panel(p, w - 338, 24, 310, 88, "INFO")
+        # Top-Right: Angled INFO (Network & Hotkeys)
+        info_poly = QPolygonF([
+            QPointF(w - 340, 42),
+            QPointF(w - 28, 20),
+            QPointF(w - 28, 94),
+            QPointF(w - 340, 112),
+        ])
+        p.setBrush(QColor(10, 14, 22, 185))
+        p.setPen(QPen(QColor(0, 229, 255, 180), 1.5))
+        p.drawPolygon(info_poly)
+        p.setFont(QFont("Consolas", 9, QFont.Bold))
+        p.setPen(QColor("#22d3ee"))
+        p.drawText(w - 326, 62, "INFO")
         p.setFont(QFont("Consolas", 9))
         p.setPen(QColor("#a5f3fc"))
-        p.drawText(w - 326, 68, f"> NET: {self.net or 'N/A'}")
-        p.drawText(w - 326, 90, "> Ctrl+F12: Close Cockpit HUD")
+        p.drawText(w - 326, 84, f"> NET: {self.net or 'N/A'}")
+        p.drawText(w - 326, 102, "> Ctrl+F12: Close HUD")
 
         # Bottom-Left: SYSTEM TELEMETRY (Distance/Speed style)
         self._draw_panel(p, 28, h - 185, 310, 155, "GAMELAP // TELEMETRY")
