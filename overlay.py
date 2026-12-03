@@ -3,25 +3,36 @@ import ctypes.wintypes as wintypes
 import json
 import os
 import subprocess
+import sys
 import threading
 import time
-import tkinter as tk
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple
+from typing import List, Optional
 
 import psutil
+from PySide6.QtCore import QPoint, QRectF, Qt, QTimer
+from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtWidgets import (
+    QApplication,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QProgressBar,
+    QVBoxLayout,
+    QWidget,
+)
 
 # Windows API constants for click-through overlay and global key polling
 GWL_EXSTYLE = -20
 WS_EX_LAYERED = 0x00080000
 WS_EX_TRANSPARENT = 0x00000020
-VK_F8 = 0x77   # Media Play/Pause (Spotify)
-VK_F9 = 0x78   # Toggle overlay visibility
-VK_F10 = 0x79  # Toggle click-through / drag mode
-VK_F11 = 0x7A  # On-demand Ollama evaluation
-VK_F12 = 0x7B  # Toggle Expanded Task-Manager view
+VK_F8 = 0x77
+VK_F9 = 0x78
+VK_F10 = 0x79
+VK_F11 = 0x7A
+VK_F12 = 0x7B
 VK_MEDIA_PLAY_PAUSE = 0xB3
 KEYEVENTF_KEYUP = 0x0002
 
@@ -36,9 +47,9 @@ class NvidiaStats:
 
 @dataclass
 class MetricsSnapshot:
-    text: str = "⚙ --%  ▤ --%  ◈ --%"
+    text: str = "CPU --%  |  RAM --%"
     spotify_text: str = ""
-    spotify_pct: float = 0.0
+    spotify_pct: int = 0
     status_color: str = "#34d399"
 
 
@@ -109,7 +120,6 @@ def query_spotify_song() -> Optional[str]:
 
 
 def format_rate_short(bytes_per_sec: float) -> str:
-    """Compact network rate."""
     mb = bytes_per_sec / (1024.0 * 1024.0)
     if mb >= 1.0:
         return f"{mb:.1f}M"
@@ -119,19 +129,15 @@ def format_rate_short(bytes_per_sec: float) -> str:
 def _find_ollama_exe() -> str:
     local_app = os.environ.get("LOCALAPPDATA", "")
     candidate = os.path.join(local_app, "Programs", "Ollama", "ollama.exe")
-    if os.path.isfile(candidate):
-        return candidate
-    return "ollama"
+    return candidate if os.path.isfile(candidate) else "ollama"
 
 
 def _ensure_ollama_running() -> Optional[str]:
-    """Ensure local Ollama server is running; start it if needed."""
     try:
         urllib.request.urlopen("http://localhost:11434/api/tags", timeout=1)
         return None
     except Exception:
         pass
-
     try:
         subprocess.Popen(
             [_find_ollama_exe(), "serve"],
@@ -155,7 +161,6 @@ def _ensure_ollama_running() -> Optional[str]:
 
 
 def _pick_ollama_model() -> Optional[str]:
-    """Return llama3.2:1b if installed, otherwise the first chat/generate model."""
     try:
         with urllib.request.urlopen("http://localhost:11434/api/tags", timeout=2) as resp:
             data = json.loads(resp.read().decode("utf-8"))
@@ -176,14 +181,12 @@ def _pick_ollama_model() -> Optional[str]:
 
 
 def query_ollama_eval(summary_text: str) -> str:
-    """Start Ollama if needed, then evaluate current stats + top processes."""
     err = _ensure_ollama_running()
     if err:
         return err
-
     model = _pick_ollama_model()
     if not model:
-        return "No Ollama model found (run: ollama pull llama3.2:1b)"
+        return "No Ollama model found"
 
     procs = []
     for p in psutil.process_iter(["name", "memory_percent"]):
@@ -227,186 +230,184 @@ def query_ollama_eval(summary_text: str) -> str:
         return f"Ollama error: {exc}"
 
 
-class GameOverlay:
-    def __init__(self) -> None:
-        self.root = tk.Tk()
-        self.root.title("GameLap")
-        self.root.overrideredirect(True)
-        self.root.attributes("-topmost", True)
-        self.root.attributes("-alpha", 0.92)
-        self.root.configure(bg="#090c10")
-        self.root.geometry("+12+12")
+class SpotifyLogo(QWidget):
+    """Crisp anti-aliased Spotify logo widget."""
 
-        self.visible = True
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setFixedSize(16, 16)
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setBrush(QColor("#1db954"))
+        p.setPen(Qt.NoPen)
+        p.drawEllipse(1, 1, 14, 14)
+
+        pen = QPen(QColor("#0b0f14"), 1.5, Qt.SolidLine, Qt.RoundCap)
+        p.setPen(pen)
+        p.drawArc(QRectF(3.5, 4.5, 9, 7), 35 * 16, 110 * 16)
+        pen.setWidthF(1.3)
+        p.setPen(pen)
+        p.drawArc(QRectF(4.2, 6.8, 7.6, 5.5), 35 * 16, 110 * 16)
+        pen.setWidthF(1.1)
+        p.setPen(pen)
+        p.drawArc(QRectF(5.0, 9.0, 6.0, 4.0), 35 * 16, 110 * 16)
+
+
+class GameOverlay(QWidget):
+    def __init__(self) -> None:
+        super().__init__()
+        self.setWindowFlags(
+            Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
+        )
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.move(14, 14)
+
+        self.visible_state = True
         self.click_through = True
         self.expanded = False
-        self._f8_was_down = False
-        self._f9_was_down = False
-        self._f10_was_down = False
-        self._f11_was_down = False
-        self._f12_was_down = False
-        self._drag_x = 0
-        self._drag_y = 0
+        self._f8_down = False
+        self._f9_down = False
+        self._f10_down = False
+        self._f11_down = False
+        self._f12_down = False
+        self._drag_pos: Optional[QPoint] = None
 
         self._lock = threading.Lock()
         self._snapshot = MetricsSnapshot()
-        self._eval_context: str = ""
-        self._ai_note: str = ""
-        self._ai_note_expires: float = 0.0
+        self._eval_context = ""
+        self._ai_note = ""
+        self._ai_note_expires = 0.0
         self._stop_event = threading.Event()
 
         self._build_ui()
-        self.root.update_idletasks()
-        self._apply_rounded_corners()
+        self.show()
         self._apply_click_through(True)
 
         self._worker = threading.Thread(target=self._metrics_loop, daemon=True)
         self._worker.start()
 
-        self._poll_hotkeys()
-        self._refresh_ui()
+        self._hotkey_timer = QTimer(self)
+        self._hotkey_timer.timeout.connect(self._poll_hotkeys)
+        self._hotkey_timer.start(50)
+
+        self._ui_timer = QTimer(self)
+        self._ui_timer.timeout.connect(self._refresh_ui)
+        self._ui_timer.start(250)
 
     def _build_ui(self) -> None:
-        self.frame = tk.Frame(
-            self.root,
-            bg="#090c10",
-            highlightbackground="#1f2430",
-            highlightthickness=2,
-            padx=10,
-            pady=6,
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+
+        self.card = QFrame(self)
+        self.card.setObjectName("card")
+        outer.addWidget(self.card)
+
+        card_layout = QVBoxLayout(self.card)
+        card_layout.setContentsMargins(12, 8, 12, 8)
+        card_layout.setSpacing(5)
+
+        top_row = QHBoxLayout()
+        top_row.setSpacing(8)
+        self.dot_lbl = QLabel("●", self.card)
+        self.dot_lbl.setStyleSheet("color: #34d399; font-size: 10px; background: transparent;")
+        top_row.addWidget(self.dot_lbl, 0, Qt.AlignTop)
+
+        self.stats_lbl = QLabel(self._snapshot.text, self.card)
+        self.stats_lbl.setWordWrap(True)
+        self.stats_lbl.setMaximumWidth(540)
+        self.stats_lbl.setStyleSheet(
+            "color: #f8fafc; font-family: 'Cascadia Mono', 'Consolas'; font-size: 12px; font-weight: 600; background: transparent;"
         )
-        self.frame.pack(fill="both", expand=True)
+        top_row.addWidget(self.stats_lbl)
+        card_layout.addLayout(top_row)
 
-        self.dot_lbl = tk.Label(
-            self.frame,
-            text="●",
-            fg="#34d399",
-            bg="#090c10",
-            font=("Segoe UI", 9, "bold"),
+        self.spotify_row = QWidget(self.card)
+        self.spotify_row.setStyleSheet("background: transparent;")
+        sp_layout = QHBoxLayout(self.spotify_row)
+        sp_layout.setContentsMargins(0, 2, 0, 0)
+        sp_layout.setSpacing(8)
+
+        sp_layout.addWidget(SpotifyLogo(self.spotify_row))
+
+        self.spotify_lbl = QLabel("", self.spotify_row)
+        self.spotify_lbl.setStyleSheet(
+            "color: #1db954; font-family: 'Segoe UI', 'Consolas'; font-size: 11px; font-weight: 600; background: transparent;"
         )
-        self.dot_lbl.pack(side="left", padx=(0, 6))
+        sp_layout.addWidget(self.spotify_lbl)
 
-        self.stats_lbl = tk.Label(
-            self.frame,
-            text=self._snapshot.text,
-            fg="#f8fafc",
-            bg="#090c10",
-            justify="left",
-            wraplength=520,
-            font=("Consolas", 10, "bold"),
+        self.sp_bar = QProgressBar(self.spotify_row)
+        self.sp_bar.setFixedSize(96, 6)
+        self.sp_bar.setRange(0, 100)
+        self.sp_bar.setTextVisible(False)
+        self.sp_bar.setStyleSheet(
+            "QProgressBar { background: rgba(255,255,255,0.12); border-radius: 3px; border: none; }"
+            "QProgressBar::chunk { background: #1db954; border-radius: 3px; }"
         )
-        self.stats_lbl.pack(side="top", anchor="w")
+        sp_layout.addWidget(self.sp_bar)
+        sp_layout.addStretch()
 
-        self.spotify_row = tk.Frame(self.frame, bg="#090c10")
+        self.spotify_row.hide()
+        card_layout.addWidget(self.spotify_row)
 
-        # Drawn Spotify logo (green circle + 3 soundwave arcs)
-        self.sp_logo = tk.Canvas(
-            self.spotify_row, width=16, height=16, bg="#090c10", highlightthickness=0
+        self._set_card_style("#34d399")
+
+    def _set_card_style(self, border_color: str) -> None:
+        self.card.setStyleSheet(
+            f"#card {{ background-color: rgba(11, 15, 20, 225); "
+            f"border: 1.5px solid {border_color}; border-radius: 12px; }}"
         )
-        self.sp_logo.create_oval(1, 1, 15, 15, fill="#1db954", outline="")
-        self.sp_logo.create_arc(3, 4, 13, 12, start=35, extent=110, style="arc", outline="#090c10", width=1.5)
-        self.sp_logo.create_arc(4, 6, 12, 13, start=35, extent=110, style="arc", outline="#090c10", width=1.4)
-        self.sp_logo.create_arc(5, 8, 11, 14, start=35, extent=110, style="arc", outline="#090c10", width=1.2)
-        self.sp_logo.pack(side="left", padx=(0, 6))
-
-        self.spotify_lbl = tk.Label(
-            self.spotify_row,
-            text="",
-            fg="#1db954",
-            bg="#090c10",
-            justify="left",
-            font=("Consolas", 9, "bold"),
-        )
-        self.spotify_lbl.pack(side="left", padx=(0, 8))
-
-        self.sp_bar = tk.Canvas(
-            self.spotify_row, width=90, height=5, bg="#21262d", highlightthickness=0
-        )
-        self.sp_bar_fill = self.sp_bar.create_rectangle(0, 0, 0, 5, fill="#1db954", width=0)
-        self.sp_bar.pack(side="left", pady=2)
-
-        for widget in (self.frame, self.dot_lbl, self.stats_lbl, self.spotify_row, self.spotify_lbl):
-            widget.bind("<Button-1>", self._start_drag)
-            widget.bind("<B1-Motion>", self._on_drag)
-
-    def _close(self) -> None:
-        self._stop_event.set()
-        self.root.destroy()
-
-    def _start_drag(self, event: tk.Event) -> None:
-        if not self.click_through:
-            self._drag_x = event.x_root - self.root.winfo_x()
-            self._drag_y = event.y_root - self.root.winfo_y()
-
-    def _on_drag(self, event: tk.Event) -> None:
-        if not self.click_through:
-            x = event.x_root - self._drag_x
-            y = event.y_root - self._drag_y
-            self.root.geometry(f"+{x}+{y}")
-
-    def _apply_rounded_corners(self) -> None:
-        """Enable Windows 11 native rounded corners via DwmSetWindowAttribute."""
-        try:
-            hwnd = user32.GetParent(self.root.winfo_id())
-            dwmapi = ctypes.windll.dwmapi
-            DWMWA_WINDOW_CORNER_PREFERENCE = 33
-            DWMWCP_ROUND = 2
-            pref = ctypes.c_int(DWMWCP_ROUND)
-            dwmapi.DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_WINDOW_CORNER_PREFERENCE,
-                ctypes.byref(pref),
-                ctypes.sizeof(pref),
-            )
-        except Exception:
-            pass
 
     def _apply_click_through(self, enabled: bool) -> None:
-        hwnd = ctypes.windll.user32.GetParent(self.root.winfo_id())
+        hwnd = int(self.winId())
         style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
         if enabled:
             style |= WS_EX_LAYERED | WS_EX_TRANSPARENT
-            self.frame.config(highlightbackground="#1f2430")
         else:
             style &= ~WS_EX_TRANSPARENT
             style |= WS_EX_LAYERED
-            self.frame.config(highlightbackground="#38bdf8")
         user32.SetWindowLongW(hwnd, GWL_EXSTYLE, style)
 
-    def _poll_hotkeys(self) -> None:
-        f8_down = bool(user32.GetAsyncKeyState(VK_F8) & 0x8000)
-        if f8_down and not self._f8_was_down:
-            toggle_media_play_pause()
-        self._f8_was_down = f8_down
+    def mousePressEvent(self, event) -> None:
+        if not self.click_through and event.button() == Qt.LeftButton:
+            self._drag_pos = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
 
-        f9_down = bool(user32.GetAsyncKeyState(VK_F9) & 0x8000)
-        if f9_down and not self._f9_was_down:
-            self.visible = not self.visible
-            if self.visible:
-                self.root.deiconify()
-                self.root.attributes("-topmost", True)
+    def mouseMoveEvent(self, event) -> None:
+        if not self.click_through and self._drag_pos is not None:
+            self.move(event.globalPosition().toPoint() - self._drag_pos)
+
+    def _poll_hotkeys(self) -> None:
+        f8 = bool(user32.GetAsyncKeyState(VK_F8) & 0x8000)
+        if f8 and not self._f8_down:
+            toggle_media_play_pause()
+        self._f8_down = f8
+
+        f9 = bool(user32.GetAsyncKeyState(VK_F9) & 0x8000)
+        if f9 and not self._f9_down:
+            self.visible_state = not self.visible_state
+            if self.visible_state:
+                self.show()
                 self._apply_click_through(self.click_through)
             else:
-                self.root.withdraw()
-        self._f9_was_down = f9_down
+                self.hide()
+        self._f9_down = f9
 
-        f10_down = bool(user32.GetAsyncKeyState(VK_F10) & 0x8000)
-        if f10_down and not self._f10_was_down and self.visible:
+        f10 = bool(user32.GetAsyncKeyState(VK_F10) & 0x8000)
+        if f10 and not self._f10_down and self.visible_state:
             self.click_through = not self.click_through
             self._apply_click_through(self.click_through)
-        self._f10_was_down = f10_down
+        self._f10_down = f10
 
-        f11_down = bool(user32.GetAsyncKeyState(VK_F11) & 0x8000)
-        if f11_down and not self._f11_was_down and self.visible:
+        f11 = bool(user32.GetAsyncKeyState(VK_F11) & 0x8000)
+        if f11 and not self._f11_down and self.visible_state:
             threading.Thread(target=self._run_ai_eval, daemon=True).start()
-        self._f11_was_down = f11_down
+        self._f11_down = f11
 
-        f12_down = bool(user32.GetAsyncKeyState(VK_F12) & 0x8000)
-        if f12_down and not self._f12_was_down and self.visible:
+        f12 = bool(user32.GetAsyncKeyState(VK_F12) & 0x8000)
+        if f12 and not self._f12_down and self.visible_state:
             self.expanded = not self.expanded
-        self._f12_was_down = f12_down
-
-        self.root.after(50, self._poll_hotkeys)
+        self._f12_down = f12
 
     def _run_ai_eval(self) -> None:
         with self._lock:
@@ -429,7 +430,6 @@ class GameOverlay:
             cpu_pct = psutil.cpu_percent(interval=None)
             cpu_freq = psutil.cpu_freq()
             ghz = f"{cpu_freq.current / 1000:.1f}G" if cpu_freq else ""
-
             mem = psutil.virtual_memory()
             nv = query_nvidia_gpu()
 
@@ -437,6 +437,7 @@ class GameOverlay:
             dt = max(now - last_net_time, 0.1)
             net = psutil.net_io_counters()
             dl = format_rate_short((net.bytes_recv - last_net.bytes_recv) / dt)
+            ul = format_rate_short((net.bytes_sent - last_net.bytes_sent) / dt)
             last_net = net
             last_net_time = now
 
@@ -448,33 +449,32 @@ class GameOverlay:
 
             song = query_spotify_song()
             spotify_line = ""
-            spotify_pct = 0.0
+            spotify_pct = 0
             if song:
                 if song != last_song:
                     last_song = song
                     song_start = time.monotonic()
                 elapsed = int(time.monotonic() - song_start)
                 mins, secs = divmod(elapsed, 60)
-                spotify_pct = min(1.0, (elapsed % 210) / 210.0)
+                spotify_pct = min(100, int((elapsed % 210) / 210.0 * 100))
                 short_song = song if len(song) <= 32 else song[:29] + "..."
-                spotify_line = f"{short_song} [{mins}:{secs:02d}]"
+                spotify_line = f"{short_song}  [{mins}:{secs:02d}]"
             else:
                 last_song = None
 
             if self.expanded:
                 ram_used = mem.used / (1024 ** 3)
                 ram_tot = mem.total / (1024 ** 3)
-                ul = format_rate_short((net.bytes_sent - last_net.bytes_sent) / dt)
                 lines = [
-                    f"⚙ CPU : {cpu_pct:5.1f}%  ({ghz or 'N/A'})",
-                    f"▤ RAM : {mem.percent:5.1f}%  ({ram_used:.1f}/{ram_tot:.1f} GB)",
+                    f"CPU : {cpu_pct:5.1f}%  ({ghz or 'N/A'})",
+                    f"RAM : {mem.percent:5.1f}%  ({ram_used:.1f}/{ram_tot:.1f} GB)",
                 ]
                 if nv:
                     t = f"  {nv.temp_c:.0f}°C" if nv.temp_c is not None else ""
-                    lines.append(f"◈ GPU : {nv.load_pct:5.1f}%{t}")
+                    lines.append(f"GPU : {nv.load_pct:5.1f}%{t}")
                 if bat_str:
                     lines.append(bat_str)
-                lines.append(f"⇅ NET : ↓{dl}  ↑{ul}")
+                lines.append(f"NET : ↓{dl}  ↑{ul}")
                 lines.append("── Top Processes ──")
                 procs = []
                 for p in psutil.process_iter(["name", "memory_percent"]):
@@ -484,20 +484,20 @@ class GameOverlay:
                         pass
                 for p in sorted(procs, key=lambda x: x.get("memory_percent") or 0, reverse=True)[:5]:
                     lines.append(f"  {p['name'][:18]:18s} {p.get('memory_percent', 0):4.1f}% RAM")
-                lines.append("F8:⏯ Spotify | F10:Drag | F11:AI | F12:Compact")
+                lines.append("F8:Spotify | F10:Drag | F11:AI | F12:Compact")
                 text = "\n".join(lines)
             else:
                 parts = [
-                    f"⚙ CPU {cpu_pct:.0f}% {ghz}".strip(),
-                    f"▤ RAM {mem.percent:.0f}%",
+                    f"CPU {cpu_pct:.0f}% {ghz}".strip(),
+                    f"RAM {mem.percent:.0f}%",
                 ]
                 if nv:
                     t = f" {nv.temp_c:.0f}°" if nv.temp_c is not None else ""
-                    parts.append(f"◈ GPU {nv.load_pct:.0f}%{t}")
+                    parts.append(f"GPU {nv.load_pct:.0f}%{t}")
                 if bat_str:
                     parts.append(bat_str)
                 parts.append(f"↓{dl}")
-                text = "  ".join(parts)
+                text = "  •  ".join(parts)
 
             color = "#34d399"
             if (nv and nv.temp_c and nv.temp_c >= 85) or mem.percent >= 90 or cpu_pct >= 95:
@@ -527,29 +527,23 @@ class GameOverlay:
     def _refresh_ui(self) -> None:
         with self._lock:
             snap = self._snapshot
-        self.stats_lbl.config(text=snap.text)
-        self.dot_lbl.config(fg=snap.status_color)
-        if self.click_through:
-            self.frame.config(highlightbackground=snap.status_color)
-        text_colors = {
-            "#34d399": "#f8fafc",
-            "#fbbf24": "#fde68a",
-            "#f85149": "#fecaca",
-        }
-        self.stats_lbl.config(fg=text_colors.get(snap.status_color, "#f8fafc"))
-        if snap.spotify_text:
-            self.spotify_lbl.config(text=snap.spotify_text)
-            self.sp_bar.coords(self.sp_bar_fill, 0, 0, int(90 * snap.spotify_pct), 5)
-            if not self.spotify_row.winfo_ismapped():
-                self.spotify_row.pack(side="top", anchor="w", pady=(3, 0))
-        else:
-            if self.spotify_row.winfo_ismapped():
-                self.spotify_row.pack_forget()
-        self.root.after(250, self._refresh_ui)
+        self.stats_lbl.setText(snap.text)
+        self.dot_lbl.setStyleSheet(
+            f"color: {snap.status_color}; font-size: 10px; background: transparent;"
+        )
+        border = "#38bdf8" if not self.click_through else snap.status_color
+        self._set_card_style(border)
 
-    def run(self) -> None:
-        self.root.mainloop()
+        if snap.spotify_text:
+            self.spotify_lbl.setText(snap.spotify_text)
+            self.sp_bar.setValue(snap.spotify_pct)
+            self.spotify_row.show()
+        else:
+            self.spotify_row.hide()
+        self.adjustSize()
 
 
 if __name__ == "__main__":
-    GameOverlay().run()
+    app = QApplication(sys.argv)
+    hud = GameOverlay()
+    sys.exit(app.exec())
