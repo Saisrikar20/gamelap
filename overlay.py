@@ -977,18 +977,23 @@ class GameOverlay(QWidget):
             spotify_line = ""
             spotify_pct = 0
             if song:
-                if song != last_song:
-                    last_song = song
-                    song_start = time.monotonic()
-                    paused_elapsed = 0.0
-                elif paused_elapsed > 0.0:
-                    song_start = time.monotonic() - paused_elapsed
-                    paused_elapsed = 0.0
-                elapsed = int(time.monotonic() - song_start)
-                mins, secs = divmod(elapsed, 60)
-                spotify_pct = min(100, int((elapsed % 210) / 210.0 * 100))
-                short_song = song if len(song) <= 32 else song[:29] + "..."
-                spotify_line = f"{short_song}  [{mins}:{secs:02d}]"
+                if media_source == "spotify":
+                    if song != last_song:
+                        last_song = song
+                        song_start = time.monotonic()
+                        paused_elapsed = 0.0
+                    elif paused_elapsed > 0.0:
+                        song_start = time.monotonic() - paused_elapsed
+                        paused_elapsed = 0.0
+                    elapsed = int(time.monotonic() - song_start)
+                    mins, secs = divmod(elapsed, 60)
+                    spotify_pct = min(100, int((elapsed % 210) / 210.0 * 100))
+                    short_song = song if len(song) <= 32 else song[:29] + "..."
+                    spotify_line = f"{short_song}  [{mins}:{secs:02d}]"
+                else:
+                    short_song = song if len(song) <= 42 else song[:39] + "..."
+                    spotify_line = short_song
+                    spotify_pct = -1
             else:
                 if last_song is not None and paused_elapsed == 0.0:
                     paused_elapsed = time.monotonic() - song_start
@@ -1111,7 +1116,11 @@ class GameOverlay(QWidget):
                 f"color: {col}; font-family: 'Segoe UI', 'Consolas'; font-size: 11px; font-weight: 600; background: transparent;"
             )
             self.spotify_lbl.setText(snap.spotify_text)
-            self.sp_bar.setValue(snap.spotify_pct)
+            if snap.spotify_pct >= 0:
+                self.sp_bar.setValue(snap.spotify_pct)
+                self.sp_bar.show()
+            else:
+                self.sp_bar.hide()
             self.spotify_row.show()
         else:
             self.spotify_row.hide()
