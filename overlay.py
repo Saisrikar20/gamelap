@@ -14,11 +14,11 @@ import urllib.error
 import urllib.request
 import winreg
 from dataclasses import dataclass
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 import psutil
-from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, QTimer
-from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPen, QPixmap, QPolygonF
+from PySide6.QtCore import QPoint, QRectF, Qt, QTimer
+from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -127,6 +127,29 @@ def measure_ping_ms() -> Optional[int]:
         t0 = time.monotonic()
         with socket.create_connection(("1.1.1.1", 443), timeout=1.5):
             return int((time.monotonic() - t0) * 1000)
+    except Exception:
+        return None
+
+
+def query_foreground_app() -> Optional[Tuple[str, str, float]]:
+    """Return (window_title, exe_name, ram_mb) for the foreground window."""
+    try:
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd:
+            return None
+        length = user32.GetWindowTextLengthW(hwnd)
+        title = ""
+        if length > 0:
+            buf = ctypes.create_unicode_buffer(length + 1)
+            user32.GetWindowTextW(hwnd, buf, length + 1)
+            title = buf.value.strip()
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if pid.value == 0:
+            return None
+        proc = psutil.Process(pid.value)
+        ram_mb = proc.memory_info().rss / (1024 * 1024)
+        return (title or proc.name(), proc.name(), ram_mb)
     except Exception:
         return None
 
@@ -405,6 +428,7 @@ class CockpitHud(QWidget):
         self.bat = ""
         self.net = ""
         self.song = ""
+        self.game_info = ""
         self.procs: List[str] = []
 
     def update_data(
@@ -416,6 +440,7 @@ class CockpitHud(QWidget):
         bat: str,
         net: str,
         song: str,
+        game_info: str,
         procs: List[str],
     ) -> None:
         self.cpu = cpu
@@ -425,36 +450,19 @@ class CockpitHud(QWidget):
         self.bat = bat
         self.net = net
         self.song = song
+        self.game_info = game_info
         self.procs = procs
         self.update()
 
     def _draw_panel(self, p: QPainter, x: int, y: int, w: int, h: int, title: str) -> None:
-        c = 10  # 45-degree chamfered corner
-        poly = QPolygonF([
-            QPointF(x + c, y),
-            QPointF(x + w, y),
-            QPointF(x + w, y + h - c),
-            QPointF(x + w - c, y + h),
-            QPointF(x, y + h),
-            QPointF(x, y + c),
-        ])
-        p.setBrush(QColor(10, 14, 22, 195))
-        p.setPen(QPen(QColor(0, 229, 255, 75), 1))
-        p.drawPolygon(poly)
-
-        # Bright L-shaped corner brackets
-        p.setPen(QPen(QColor(0, 229, 255, 240), 2))
-        p.drawLine(x + c, y, x + c + 14, y)
-        p.drawLine(x, y + c, x, y + c + 14)
-        p.drawLine(x + w - 14, y + h, x + w - c, y + h)
-        p.drawLine(x + w, y + h - c - 14, x + w, y + h - c)
-
-        # Header divider + tracked uppercase label
-        p.setPen(QPen(QColor(0, 229, 255, 90), 1))
-        p.drawLine(x + 8, y + 23, x + w - 8, y + 23)
-        p.setFont(QFont("Consolas", 9, QFont.Bold))
-        p.setPen(QColor("#8aa4b8"))
-        p.drawText(x + 14, y + 16, title)
+        p.setBrush(QColor(8, 16, 24, 175))
+        p.setPen(QPen(QColor(34, 211, 238, 190), 1.5))
+        p.drawRect(x, y, w, h)
+        p.setPen(QPen(QColor(34, 211, 238, 255), 2))
+        p.drawLine(x, y + 24, x + w, y + 24)
+        p.setFont(QFont("Consolas", 10, QFont.Bold))
+        p.setPen(QColor("#22d3ee"))
+        p.drawText(x + 10, y + 17, title)
 
     def _draw_segments(self, p: QPainter, x: int, y: int, pct: float, label: str) -> None:
         p.setFont(QFont("Consolas", 9, QFont.Bold))
@@ -463,22 +471,8 @@ class CockpitHud(QWidget):
         segs = 14
         filled = int(round(max(0.0, min(100.0, pct)) / 100.0 * segs))
         for i in range(segs):
-            if i < filled:
-                col = QColor("#a855f7") if i < 4 else QColor("#22d3ee")
-            else:
-                col = QColor(34, 211, 238, 40)
+            col = QColor("#22d3ee") if i < filled else QColor(34, 211, 238, 45)
             p.fillRect(x + 115 + i * 11, y - 9, 8, 10, col)
-
-    def _draw_vert_bars(self, p: QPainter, x: int, y: int, pct: float, label: str) -> None:
-        segs = 8
-        filled = int(round(max(0.0, min(100.0, pct)) / 100.0 * segs))
-        for i in range(segs):
-            row_y = y + (segs - 1 - i) * 9
-            col = QColor("#22d3ee") if i < filled else QColor(34, 211, 238, 35)
-            p.fillRect(x, row_y, 20, 6, col)
-        p.setFont(QFont("Consolas", 8, QFont.Bold))
-        p.setPen(QColor("#67e8f9"))
-        p.drawText(x - 1, y + segs * 9 + 12, label)
 
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
@@ -486,93 +480,46 @@ class CockpitHud(QWidget):
         w, h = self.width(), self.height()
         cx, cy = w // 2, h // 2
 
-        # Horizontal horizon tick line
-        p.setPen(QPen(QColor(34, 211, 238, 55), 1))
-        p.drawLine(80, cy, w - 80, cy)
-        for tx in range(120, w - 100, 90):
-            p.drawLine(tx, cy - 8, tx, cy + 8)
+        # Center sci-fi cockpit arcs
+        p.setPen(QPen(QColor(34, 211, 238, 140), 2.5))
+        p.drawArc(cx - 220, cy - 220, 440, 440, 145 * 16, 70 * 16)
+        p.drawArc(cx - 220, cy - 220, 440, 440, -35 * 16, 70 * 16)
+        p.setPen(QPen(QColor(34, 211, 238, 90), 1.2))
+        p.drawEllipse(cx - 42, cy - 42, 84, 84)
+        p.drawLine(cx - 56, cy, cx - 22, cy)
+        p.drawLine(cx + 22, cy, cx + 56, cy)
 
-        # Center sci-fi cockpit arcs & reticle
-        p.setPen(QPen(QColor(34, 211, 238, 185), 2.5))
-        p.drawArc(cx - 240, cy - 210, 480, 420, 145 * 16, 70 * 16)
-        p.drawArc(cx - 240, cy - 210, 480, 420, -35 * 16, 70 * 16)
-        p.setFont(QFont("Consolas", 8, QFont.Bold))
+        # Top-Left: SYSTEM
+        self._draw_panel(p, 28, 28, 300, 128, "SYSTEM TELEMETRY")
+        self._draw_segments(p, 40, 56, self.cpu, f"CPU  {self.cpu:4.0f}%")
+        self._draw_segments(p, 40, 80, self.ram, f"RAM  {self.ram:4.0f}%")
+        self._draw_segments(p, 40, 104, self.gpu, f"GPU  {self.gpu:4.0f}%")
+        p.setFont(QFont("Consolas", 9))
         p.setPen(QColor("#67e8f9"))
-        p.drawText(cx + 215, cy - 125, "■ PRIMARY 2")
-        p.drawText(cx + 215, cy + 135, "D - SCANNER")
+        p.drawText(40, 134, f"TEMP: {self.gpu_temp:.0f}°C   PWR: {self.bat or 'AC'}")
 
-        p.setPen(QPen(QColor(34, 211, 238, 130), 1.4))
-        p.drawEllipse(cx - 38, cy - 38, 76, 76)
-        p.drawLine(cx - 52, cy, cx - 18, cy)
-        p.drawLine(cx + 18, cy, cx + 52, cy)
-
-        # Top-Left: Angled COMMS (Spotify)
-        comms_poly = QPolygonF([
-            QPointF(28, 20),
-            QPointF(340, 42),
-            QPointF(340, 94),
-            QPointF(28, 72),
-        ])
-        p.setBrush(QColor(10, 14, 22, 185))
-        p.setPen(QPen(QColor(0, 229, 255, 180), 1.5))
-        p.drawPolygon(comms_poly)
-        p.setFont(QFont("Consolas", 9, QFont.Bold))
-        p.setPen(QColor("#22d3ee"))
-        p.drawText(40, 42, "COMMS // SPOTIFY")
+        # Top-Right: COMMS / SPOTIFY
+        self._draw_panel(p, w - 348, 28, 320, 96, "COMMS // SPOTIFY")
         p.setFont(QFont("Consolas", 9))
         p.setPen(QColor("#a5f3fc"))
-        p.drawText(40, 68, f"> {self.song or 'No active track'}")
+        p.drawText(w - 336, 58, f"> {self.song or 'No active track'}")
+        p.setPen(QColor("#67e8f9"))
+        p.drawText(w - 336, 82, f"> NET: {self.net}")
+        p.drawText(w - 336, 106, "> Ctrl+F12: Close Cockpit HUD")
 
-        # Top-Right: Angled INFO (Network & Hotkeys)
-        info_poly = QPolygonF([
-            QPointF(w - 340, 42),
-            QPointF(w - 28, 20),
-            QPointF(w - 28, 94),
-            QPointF(w - 340, 112),
-        ])
-        p.setBrush(QColor(10, 14, 22, 185))
-        p.setPen(QPen(QColor(0, 229, 255, 180), 1.5))
-        p.drawPolygon(info_poly)
-        p.setFont(QFont("Consolas", 9, QFont.Bold))
-        p.setPen(QColor("#22d3ee"))
-        p.drawText(w - 326, 62, "INFO")
+        # Bottom-Left: TARGET // ACTIVE GAME
+        self._draw_panel(p, 28, h - 130, 320, 102, "TARGET // ACTIVE APP")
         p.setFont(QFont("Consolas", 9))
         p.setPen(QColor("#a5f3fc"))
-        p.drawText(w - 326, 84, f"> NET: {self.net or 'N/A'}")
-        p.drawText(w - 326, 102, "> Ctrl+F12: Close HUD")
+        for idx, line in enumerate(self.game_info.splitlines()[:3]):
+            p.drawText(40, h - 84 + idx * 22, line)
 
-        # Bottom-Left: SYSTEM TELEMETRY (Distance/Speed style)
-        self._draw_panel(p, 28, h - 185, 310, 155, "GAMELAP // TELEMETRY")
-        self._draw_segments(p, 40, h - 135, self.cpu, f"CPU  {self.cpu:4.0f}%")
-        self._draw_segments(p, 40, h - 110, self.ram, f"RAM  {self.ram:4.0f}%")
-        self._draw_segments(p, 40, h - 85, self.gpu, f"GPU  {self.gpu:4.0f}%")
-        p.setFont(QFont("Consolas", 9, QFont.Bold))
-        p.setPen(QColor("#67e8f9"))
-        p.drawText(40, h - 48, f"PWR: {self.bat or 'AC'}   TEMP: {self.gpu_temp:.0f}°C")
-
-        # Bottom-Center: Circular Radar / Thermal Ring
-        rcx, rcy = cx, h - 105
-        p.setBrush(QColor(8, 16, 24, 150))
-        p.setPen(QPen(QColor(34, 211, 238, 210), 2.5))
-        p.drawEllipse(rcx - 95, rcy - 65, 190, 130)
-        p.setPen(QPen(QColor(34, 211, 238, 80), 1))
-        p.drawEllipse(rcx - 60, rcy - 40, 120, 80)
-        p.drawLine(rcx - 95, rcy, rcx + 95, rcy)
-        p.drawLine(rcx, rcy - 65, rcx, rcy + 65)
-        p.setFont(QFont("Consolas", 10, QFont.Bold))
-        p.setPen(QColor("#22d3ee"))
-        p.drawText(rcx - 145, rcy - 50, f"{self.cpu:.0f}%")
-        p.drawText(rcx + 105, rcy - 50, f"{self.gpu_temp:.0f}°C")
-
-        # Bottom-Right: SYS / ENG / WEP + Top Processes
-        self._draw_panel(p, w - 378, h - 185, 350, 155, "SYS // ENG // WEP")
-        self._draw_vert_bars(p, w - 364, h - 145, self.cpu, "CPU")
-        self._draw_vert_bars(p, w - 332, h - 145, self.gpu, "GPU")
-        self._draw_vert_bars(p, w - 300, h - 145, self.ram, "RAM")
-        p.setFont(QFont("Consolas", 8))
+        # Bottom-Right: PROCESSES
+        self._draw_panel(p, w - 348, h - 178, 320, 150, "ACTIVE PROCESSES")
+        p.setFont(QFont("Consolas", 9))
         p.setPen(QColor("#cffafe"))
         for idx, line in enumerate(self.procs[:5]):
-            p.drawText(w - 258, h - 135 + idx * 20, line)
+            p.drawText(w - 336, h - 130 + idx * 22, line)
 
 
 class GameOverlay(QWidget):
@@ -782,10 +729,8 @@ class GameOverlay(QWidget):
             screen = QApplication.primaryScreen().geometry()
             self.cockpit.setGeometry(screen)
             self.cockpit.show()
-            self.hide()
         else:
             self.cockpit.hide()
-            self.show()
 
     def _toggle_drag(self) -> None:
         self.click_through = not self.click_through
@@ -1008,31 +953,22 @@ class GameOverlay(QWidget):
         with self._lock:
             snap = self._snapshot
         if self.expanded:
-            gpu_pct = 0.0
-            gpu_temp = 0.0
-            if snap.chips and "gpu" in snap.chips:
-                g_parts = snap.chips["gpu"].replace("%", "").replace("°", "").split()
-                if g_parts:
-                    try:
-                        gpu_pct = float(g_parts[0])
-                        if len(g_parts) > 1:
-                            gpu_temp = float(g_parts[1])
-                    except ValueError:
-                        pass
-            proc_lines = [
-                l.strip()
-                for l in snap.text.splitlines()
-                if l.startswith("  ") and "RAM" in l
-            ][:5]
+            fg = query_foreground_app()
+            game_info = (
+                f"> {fg[0][:30]}\n> EXE: {fg[1]}\n> RAM: {fg[2]:.0f} MB"
+                if fg
+                else "> No active target"
+            )
             self.cockpit.update_data(
                 cpu=psutil.cpu_percent(interval=None),
                 ram=psutil.virtual_memory().percent,
-                gpu=gpu_pct,
-                gpu_temp=gpu_temp,
+                gpu=0.0,
+                gpu_temp=0.0,
                 bat=snap.chips.get("bat", "") if snap.chips else "",
                 net=snap.chips.get("net", "") if snap.chips else "",
                 song=snap.spotify_text,
-                procs=proc_lines,
+                game_info=game_info,
+                procs=[l.strip() for l in snap.text.splitlines() if "MB" in l or "%" in l][:5],
             )
         self.compact_row.show()
         self.stats_lbl.hide()
