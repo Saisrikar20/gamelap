@@ -281,10 +281,19 @@ def query_browser_media() -> Optional[Tuple[str, str]]:
         title = buf.value.strip()
         low = title.lower()
         if any(k in low for k in keywords):
+            site = "browser"
+            if "youtube" in low:
+                site = "youtube"
+            elif "twitch" in low:
+                site = "twitch"
+            elif "netflix" in low:
+                site = "netflix"
+            elif "prime video" in low:
+                site = "prime"
             for suffix in (" - Google Chrome", " - Microsoft Edge", " - Mozilla Firefox", " - Brave"):
                 if title.endswith(suffix):
                     title = title[: -len(suffix)]
-            found.append((title, app_name))
+            found.append((title, site))
             return False
         return True
 
@@ -465,6 +474,27 @@ class SpotifyLogo(QWidget):
             pen.setWidthF(1.1)
             p.setPen(pen)
             p.drawArc(QRectF(5.0, 9.0, 6.0, 4.0), 35 * 16, 110 * 16)
+        elif self.source == "youtube":
+            p.setBrush(QColor("#ff0000"))
+            p.setPen(Qt.NoPen)
+            p.drawRoundedRect(QRectF(1, 2.5, 14, 11), 3, 3)
+            p.setBrush(QColor("#ffffff"))
+            p.drawPolygon([QPoint(6, 5), QPoint(6, 11), QPoint(11, 8)])
+        elif self.source == "twitch":
+            p.setBrush(QColor("#9146ff"))
+            p.setPen(Qt.NoPen)
+            p.drawRoundedRect(QRectF(1, 1, 14, 14), 3, 3)
+            p.setBrush(QColor("#ffffff"))
+            p.drawRect(5, 5, 2, 5)
+            p.drawRect(9, 5, 2, 5)
+        elif self.source == "netflix":
+            p.setBrush(QColor("#e50914"))
+            p.setPen(Qt.NoPen)
+            p.drawRoundedRect(QRectF(1, 1, 14, 14), 3, 3)
+            p.setPen(QPen(QColor("#ffffff"), 1.6, Qt.SolidLine, Qt.RoundCap))
+            p.drawLine(5, 12, 5, 4)
+            p.drawLine(5, 4, 11, 12)
+            p.drawLine(11, 12, 11, 4)
         else:
             p.setBrush(QColor("#38bdf8"))
             p.setPen(Qt.NoPen)
@@ -921,8 +951,8 @@ class GameOverlay(QWidget):
             else:
                 br = query_browser_media()
                 if br:
-                    song = f"[{br[1]}] {br[0]}"
-                    media_source = "browser"
+                    song = br[0]
+                    media_source = br[1]
                 else:
                     song = None
             spotify_line = ""
@@ -1064,7 +1094,13 @@ class GameOverlay(QWidget):
 
         if snap.spotify_text:
             self.media_logo.set_source(snap.media_source)
-            col = "#1db954" if snap.media_source == "spotify" else "#38bdf8"
+            src_colors = {
+                "spotify": "#1db954",
+                "youtube": "#f87171",
+                "twitch": "#c084fc",
+                "netflix": "#f87171",
+            }
+            col = src_colors.get(snap.media_source, "#38bdf8")
             self.spotify_lbl.setStyleSheet(
                 f"color: {col}; font-family: 'Segoe UI', 'Consolas'; font-size: 11px; font-weight: 600; background: transparent;"
             )
