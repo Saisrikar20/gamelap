@@ -1,14 +1,17 @@
 import ctypes
 import ctypes.wintypes as wintypes
 import json
+import mmap
 import os
 import socket
+import struct
 import subprocess
 import sys
 import threading
 import time
 import urllib.error
 import urllib.request
+import winreg
 from dataclasses import dataclass
 from typing import List, Optional
 
@@ -100,6 +103,60 @@ def measure_ping_ms() -> Optional[int]:
             return int((time.monotonic() - t0) * 1000)
     except Exception:
         return None
+
+
+def query_rtss_fps() -> Optional[int]:
+    """Read live in-game FPS from RTSSSharedMemoryV2 if RivaTuner is running."""
+    try:
+        mm = mmap.mmap(-1, 4096, tagname="RTSSSharedMemoryV2", access=mmap.ACCESS_READ)
+        try:
+            sig, ver, app_entry_size, app_arr_offset, app_arr_size = struct.unpack_from("<5I", mm, 0)
+            if sig != 0x52545353 or ver < 0x00020000:
+                return None
+            for i in range(min(app_arr_size, 16)):
+                off = app_arr_offset + i * app_entry_size
+                if off + 280 > len(mm):
+                    break
+                pid = struct.unpack_from("<I", mm, off)[0]
+                if pid == 0:
+                    continue
+                # dwTime0, dwTime1, dwFrames at offset 264..276
+                t0, t1, frames = struct.unpack_from("<3I", mm, off + 264)
+                if t1 > t0 and frames > 0:
+                    fps = int(round(frames * 1000.0 / (t1 - t0)))
+                    if 1 <= fps <= 1000:
+                        return fps
+            return None
+        finally:
+            mm.close()
+    except Exception:
+        return None
+
+
+REG_RUN_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
+REG_APP_NAME = "GameLapOverlay"
+
+
+def is_autostart_enabled() -> bool:
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, REG_RUN_PATH, 0, winreg.KEY_READ) as key:
+            winreg.QueryValueEx(key, REG_APP_NAME)
+            return True
+    except Exception:
+        return False
+
+
+def set_autostart(enabled: bool) -> None:
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, REG_RUN_PATH, 0, winreg.KEY_SET_VALUE) as key:
+        if enabled:
+            py_exe = sys.executable.replace("python.exe", "pythonw.exe")
+            script = os.path.abspath(__file__)
+            winreg.SetValueEx(key, REG_APP_NAME, 0, winreg.REG_SZ, f'"{py_exe}" "{script}"')
+        else:
+            try:
+                winreg.DeleteValue(key, REG_APP_NAME)
+            except FileNotFoundError:
+                pass
 
 
 def query_spotify_song() -> Optional[str]:
@@ -408,11 +465,16 @@ class GameOverlay(QWidget):
         act_expand.triggered.connect(self._toggle_expanded)
         act_drag = QAction("Lock / Drag (F10)", self)
         act_drag.triggered.connect(self._toggle_drag)
+        act_autostart = QAction("Auto-Start with Windows", self)
+        act_autostart.setCheckable(True)
+        act_autostart.setChecked(is_autostart_enabled())
+        act_autostart.triggered.connect(set_autostart)
         act_quit = QAction("Quit", self)
         act_quit.triggered.connect(QApplication.quit)
         menu.addAction(act_toggle)
         menu.addAction(act_expand)
         menu.addAction(act_drag)
+        menu.addAction(act_autostart)
         menu.addSeparator()
         menu.addAction(act_quit)
         self.tray.setContextMenu(menu)
@@ -588,6 +650,9 @@ class GameOverlay(QWidget):
                 if nv:
                     t = f" {nv.temp_c:.0f}°" if nv.temp_c is not None else ""
                     parts.append(f"GPU {nv.load_pct:.0f}%{t}")
+                fps = query_rtss_fps()
+                if fps is not None:
+                    parts.append(f"{fps} FPS")
                 if bat_str:
                     parts.append(bat_str)
                 parts.append(f"↓{dl}")
