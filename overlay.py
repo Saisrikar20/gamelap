@@ -60,6 +60,8 @@ class NvidiaStats:
 @dataclass
 class MetricsSnapshot:
     text: str = "CPU --%  |  RAM --%"
+    chips: Optional[dict[str, str]] = None
+    ai_line: str = ""
     spotify_text: str = ""
     spotify_pct: int = 0
     status_color: str = "#34d399"
@@ -290,6 +292,48 @@ def query_ollama_eval(summary_text: str) -> str:
     return f"{summary_text} | Healthy (top RAM: {top_str})"
 
 
+class VectorIcon(QWidget):
+    """Crisp 14x14 anti-aliased vector icon for HUD metrics."""
+
+    def __init__(self, kind: str, color: str = "#94a3b8", parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.kind = kind
+        self.color = QColor(color)
+        self.setFixedSize(14, 14)
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        pen = QPen(self.color, 1.3, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+
+        if self.kind == "cpu":
+            p.drawRoundedRect(QRectF(3.5, 3.5, 7, 7), 1.5, 1.5)
+            p.drawRect(QRectF(5.5, 5.5, 3, 3))
+            for pos in (5, 9):
+                p.drawLine(pos, 1, pos, 3)
+                p.drawLine(pos, 11, pos, 13)
+                p.drawLine(1, pos, 3, pos)
+                p.drawLine(11, pos, 13, pos)
+        elif self.kind == "ram":
+            p.drawRoundedRect(QRectF(1.5, 4, 11, 6), 1.2, 1.2)
+            for x in (4, 7, 10):
+                p.drawLine(x, 5.5, x, 8.5)
+        elif self.kind == "gpu":
+            p.drawRoundedRect(QRectF(1.5, 3, 11, 8), 1.5, 1.5)
+            p.drawEllipse(QRectF(4.5, 4.5, 5, 5))
+        elif self.kind == "bat":
+            p.drawRoundedRect(QRectF(1.5, 4, 9.5, 6), 1.2, 1.2)
+            p.drawLine(12, 5.5, 12, 8.5)
+            p.setBrush(self.color)
+            p.drawRect(QRectF(3, 5.5, 5.5, 3))
+        elif self.kind == "net":
+            p.drawLine(7, 2, 7, 11)
+            p.drawLine(4, 8, 7, 11)
+            p.drawLine(10, 8, 7, 11)
+
+
 class SpotifyLogo(QWidget):
     """Crisp anti-aliased Spotify logo widget."""
 
@@ -372,10 +416,40 @@ class GameOverlay(QWidget):
         card_layout.setSpacing(5)
 
         top_row = QHBoxLayout()
-        top_row.setSpacing(8)
+        top_row.setSpacing(6)
         self.dot_lbl = QLabel("●", self.card)
         self.dot_lbl.setStyleSheet("color: #34d399; font-size: 10px; background: transparent;")
-        top_row.addWidget(self.dot_lbl, 0, Qt.AlignTop)
+        top_row.addWidget(self.dot_lbl, 0, Qt.AlignVCenter)
+
+        self.compact_row = QWidget(self.card)
+        self.compact_row.setStyleSheet("background: transparent;")
+        c_layout = QHBoxLayout(self.compact_row)
+        c_layout.setContentsMargins(0, 0, 0, 0)
+        c_layout.setSpacing(10)
+
+        self.chip_labels: dict[str, QLabel] = {}
+        for kind, color in (
+            ("cpu", "#38bdf8"),
+            ("ram", "#a78bfa"),
+            ("gpu", "#34d399"),
+            ("bat", "#fbbf24"),
+            ("net", "#94a3b8"),
+        ):
+            chip = QWidget(self.compact_row)
+            chip.setStyleSheet("background: transparent;")
+            ch_l = QHBoxLayout(chip)
+            ch_l.setContentsMargins(0, 0, 0, 0)
+            ch_l.setSpacing(4)
+            ch_l.addWidget(VectorIcon(kind, color, chip))
+            lbl = QLabel("--", chip)
+            lbl.setStyleSheet(
+                "color: #f8fafc; font-family: 'Cascadia Mono', 'Consolas'; font-size: 12px; font-weight: 600; background: transparent;"
+            )
+            ch_l.addWidget(lbl)
+            self.chip_labels[kind] = lbl
+            c_layout.addWidget(chip)
+
+        top_row.addWidget(self.compact_row)
 
         self.stats_lbl = QLabel(self._snapshot.text, self.card)
         self.stats_lbl.setWordWrap(True)
@@ -383,6 +457,7 @@ class GameOverlay(QWidget):
         self.stats_lbl.setStyleSheet(
             "color: #f8fafc; font-family: 'Cascadia Mono', 'Consolas'; font-size: 12px; font-weight: 600; background: transparent;"
         )
+        self.stats_lbl.hide()
         top_row.addWidget(self.stats_lbl)
         card_layout.addLayout(top_row)
 
@@ -665,10 +740,20 @@ class GameOverlay(QWidget):
                 self._eval_context = eval_ctx
                 if self._ai_note and time.monotonic() > self._ai_note_expires:
                     self._ai_note = ""
-                if self._ai_note:
-                    text = f"{text}\n{self._ai_note}"
+                ai_line = self._ai_note
+                if ai_line and self.expanded:
+                    text = f"{text}\n{ai_line}"
+                chips = {
+                    "cpu": f"{cpu_pct:.0f}% {ghz}".strip(),
+                    "ram": f"{mem.percent:.0f}%",
+                    "gpu": f"{nv.load_pct:.0f}% {nv.temp_c:.0f}°" if (nv and nv.temp_c is not None) else (f"{nv.load_pct:.0f}%" if nv else "N/A"),
+                    "bat": bat_str or "AC",
+                    "net": f"{dl}" + (f" {ping_ms}ms" if ping_ms is not None else ""),
+                }
                 self._snapshot = MetricsSnapshot(
                     text=text,
+                    chips=chips,
+                    ai_line=ai_line,
                     spotify_text=spotify_line,
                     spotify_pct=spotify_pct,
                     status_color=color,
@@ -679,7 +764,17 @@ class GameOverlay(QWidget):
     def _refresh_ui(self) -> None:
         with self._lock:
             snap = self._snapshot
-        self.stats_lbl.setText(snap.text)
+        if self.expanded or snap.ai_line:
+            self.compact_row.setVisible(not self.expanded)
+            self.stats_lbl.setText(snap.ai_line if (not self.expanded and snap.ai_line) else snap.text)
+            self.stats_lbl.show()
+        else:
+            self.compact_row.show()
+            self.stats_lbl.hide()
+        if snap.chips:
+            for k, val in snap.chips.items():
+                if k in self.chip_labels:
+                    self.chip_labels[k].setText(val)
         self.dot_lbl.setStyleSheet(
             f"color: {snap.status_color}; font-size: 10px; background: transparent;"
         )
