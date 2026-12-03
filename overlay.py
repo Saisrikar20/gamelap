@@ -445,8 +445,22 @@ class CockpitHud(QWidget):
         segs = 14
         filled = int(round(max(0.0, min(100.0, pct)) / 100.0 * segs))
         for i in range(segs):
-            col = QColor("#22d3ee") if i < filled else QColor(34, 211, 238, 45)
+            if i < filled:
+                col = QColor("#a855f7") if i < 4 else QColor("#22d3ee")
+            else:
+                col = QColor(34, 211, 238, 40)
             p.fillRect(x + 115 + i * 11, y - 9, 8, 10, col)
+
+    def _draw_vert_bars(self, p: QPainter, x: int, y: int, pct: float, label: str) -> None:
+        segs = 8
+        filled = int(round(max(0.0, min(100.0, pct)) / 100.0 * segs))
+        for i in range(segs):
+            row_y = y + (segs - 1 - i) * 9
+            col = QColor("#22d3ee") if i < filled else QColor(34, 211, 238, 35)
+            p.fillRect(x, row_y, 20, 6, col)
+        p.setFont(QFont("Consolas", 8, QFont.Bold))
+        p.setPen(QColor("#67e8f9"))
+        p.drawText(x - 1, y + segs * 9 + 12, label)
 
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
@@ -454,39 +468,66 @@ class CockpitHud(QWidget):
         w, h = self.width(), self.height()
         cx, cy = w // 2, h // 2
 
-        # Center sci-fi cockpit arcs
-        p.setPen(QPen(QColor(34, 211, 238, 140), 2.5))
-        p.drawArc(cx - 220, cy - 220, 440, 440, 145 * 16, 70 * 16)
-        p.drawArc(cx - 220, cy - 220, 440, 440, -35 * 16, 70 * 16)
-        p.setPen(QPen(QColor(34, 211, 238, 90), 1.2))
-        p.drawEllipse(cx - 42, cy - 42, 84, 84)
-        p.drawLine(cx - 56, cy, cx - 22, cy)
-        p.drawLine(cx + 22, cy, cx + 56, cy)
+        # Horizontal horizon tick line
+        p.setPen(QPen(QColor(34, 211, 238, 55), 1))
+        p.drawLine(80, cy, w - 80, cy)
+        for tx in range(120, w - 100, 90):
+            p.drawLine(tx, cy - 8, tx, cy + 8)
 
-        # Top-Left: SYSTEM
-        self._draw_panel(p, 28, 28, 300, 128, "SYSTEM TELEMETRY")
-        self._draw_segments(p, 40, 56, self.cpu, f"CPU  {self.cpu:4.0f}%")
-        self._draw_segments(p, 40, 80, self.ram, f"RAM  {self.ram:4.0f}%")
-        self._draw_segments(p, 40, 104, self.gpu, f"GPU  {self.gpu:4.0f}%")
-        p.setFont(QFont("Consolas", 9))
-        p.setPen(QColor("#67e8f9"))
-        p.drawText(40, 134, f"TEMP: {self.gpu_temp:.0f}°C   PWR: {self.bat or 'AC'}")
+        # Center sci-fi cockpit arcs & reticle
+        p.setPen(QPen(QColor(34, 211, 238, 170), 2.5))
+        p.drawArc(cx - 230, cy - 210, 460, 420, 145 * 16, 70 * 16)
+        p.drawArc(cx - 230, cy - 210, 460, 420, -35 * 16, 70 * 16)
+        p.setPen(QPen(QColor(34, 211, 238, 120), 1.4))
+        p.drawEllipse(cx - 38, cy - 38, 76, 76)
+        p.drawLine(cx - 52, cy, cx - 18, cy)
+        p.drawLine(cx + 18, cy, cx + 52, cy)
 
-        # Top-Right: COMMS / SPOTIFY
-        self._draw_panel(p, w - 348, 28, 320, 96, "COMMS // SPOTIFY")
+        # Top-Left: COMMS (Spotify)
+        self._draw_panel(p, 28, 24, 310, 74, "COMMS // SPOTIFY")
         p.setFont(QFont("Consolas", 9))
         p.setPen(QColor("#a5f3fc"))
-        p.drawText(w - 336, 58, f"> {self.song or 'No active track'}")
-        p.setPen(QColor("#67e8f9"))
-        p.drawText(w - 336, 82, f"> NET: {self.net}")
-        p.drawText(w - 336, 106, "> Ctrl+F12: Close Cockpit HUD")
+        p.drawText(40, 72, f"> {self.song or 'No active track'}")
 
-        # Bottom-Right: PROCESSES
-        self._draw_panel(p, w - 348, h - 178, 320, 150, "ACTIVE PROCESSES")
+        # Top-Right: INFO (Network & Hotkeys)
+        self._draw_panel(p, w - 338, 24, 310, 88, "INFO")
         p.setFont(QFont("Consolas", 9))
+        p.setPen(QColor("#a5f3fc"))
+        p.drawText(w - 326, 68, f"> NET: {self.net or 'N/A'}")
+        p.drawText(w - 326, 90, "> Ctrl+F12: Close Cockpit HUD")
+
+        # Bottom-Left: SYSTEM TELEMETRY (Distance/Speed style)
+        self._draw_panel(p, 28, h - 185, 310, 155, "GAMELAP // TELEMETRY")
+        self._draw_segments(p, 40, h - 135, self.cpu, f"CPU  {self.cpu:4.0f}%")
+        self._draw_segments(p, 40, h - 110, self.ram, f"RAM  {self.ram:4.0f}%")
+        self._draw_segments(p, 40, h - 85, self.gpu, f"GPU  {self.gpu:4.0f}%")
+        p.setFont(QFont("Consolas", 9, QFont.Bold))
+        p.setPen(QColor("#67e8f9"))
+        p.drawText(40, h - 48, f"PWR: {self.bat or 'AC'}   TEMP: {self.gpu_temp:.0f}°C")
+
+        # Bottom-Center: Circular Radar / Thermal Ring
+        rcx, rcy = cx, h - 105
+        p.setBrush(QColor(8, 16, 24, 150))
+        p.setPen(QPen(QColor(34, 211, 238, 210), 2.5))
+        p.drawEllipse(rcx - 95, rcy - 65, 190, 130)
+        p.setPen(QPen(QColor(34, 211, 238, 80), 1))
+        p.drawEllipse(rcx - 60, rcy - 40, 120, 80)
+        p.drawLine(rcx - 95, rcy, rcx + 95, rcy)
+        p.drawLine(rcx, rcy - 65, rcx, rcy + 65)
+        p.setFont(QFont("Consolas", 10, QFont.Bold))
+        p.setPen(QColor("#22d3ee"))
+        p.drawText(rcx - 145, rcy - 50, f"{self.cpu:.0f}%")
+        p.drawText(rcx + 105, rcy - 50, f"{self.gpu_temp:.0f}°C")
+
+        # Bottom-Right: SYS / ENG / WEP + Top Processes
+        self._draw_panel(p, w - 378, h - 185, 350, 155, "SYS // ENG // WEP")
+        self._draw_vert_bars(p, w - 364, h - 145, self.cpu, "CPU")
+        self._draw_vert_bars(p, w - 332, h - 145, self.gpu, "GPU")
+        self._draw_vert_bars(p, w - 300, h - 145, self.ram, "RAM")
+        p.setFont(QFont("Consolas", 8))
         p.setPen(QColor("#cffafe"))
         for idx, line in enumerate(self.procs[:5]):
-            p.drawText(w - 336, h - 130 + idx * 22, line)
+            p.drawText(w - 258, h - 135 + idx * 20, line)
 
 
 class GameOverlay(QWidget):
