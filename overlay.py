@@ -243,6 +243,47 @@ def query_spotify_song() -> Optional[str]:
     return found[0] if found else None
 
 
+def query_browser_media() -> Optional[str]:
+    """Detect playing video title from browser windows (YouTube, Twitch, etc.)."""
+    browsers = {"chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe"}
+    browser_pids = {
+        p.info["pid"]
+        for p in psutil.process_iter(["pid", "name"])
+        if (p.info.get("name") or "").lower() in browsers
+    }
+    if not browser_pids:
+        return None
+
+    keywords = ("youtube", "twitch", "netflix", "prime video", "hotstar", "crunchyroll", "vimeo")
+    found: List[str] = []
+    WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    def _cb(hwnd: int, _lparam: int) -> bool:
+        if not user32.IsWindowVisible(hwnd):
+            return True
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if pid.value not in browser_pids:
+            return True
+        length = user32.GetWindowTextLengthW(hwnd)
+        if length <= 0:
+            return True
+        buf = ctypes.create_unicode_buffer(length + 1)
+        user32.GetWindowTextW(hwnd, buf, length + 1)
+        title = buf.value.strip()
+        low = title.lower()
+        if any(k in low for k in keywords):
+            for suffix in (" - Google Chrome", " - Microsoft Edge", " - Mozilla Firefox", " - Brave"):
+                if title.endswith(suffix):
+                    title = title[: -len(suffix)]
+            found.append(title)
+            return False
+        return True
+
+    user32.EnumWindows(WNDENUMPROC(_cb), 0)
+    return found[0] if found else None
+
+
 def format_rate_short(bytes_per_sec: float) -> str:
     mb = bytes_per_sec / (1024.0 * 1024.0)
     if mb >= 1.0:
@@ -851,7 +892,7 @@ class GameOverlay(QWidget):
                 plug = "AC" if bat.power_plugged else "BAT"
                 bat_str = f"{plug} {bat.percent:.0f}%"
 
-            song = query_spotify_song()
+            song = query_spotify_song() or query_browser_media()
             spotify_line = ""
             spotify_pct = 0
             if song:
