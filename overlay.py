@@ -65,6 +65,7 @@ class MetricsSnapshot:
     ai_line: str = ""
     spotify_text: str = ""
     spotify_pct: int = 0
+    media_source: str = "spotify"
     status_color: str = "#34d399"
 
 
@@ -243,19 +244,25 @@ def query_spotify_song() -> Optional[str]:
     return found[0] if found else None
 
 
-def query_browser_media() -> Optional[str]:
-    """Detect playing video title from browser windows (YouTube, Twitch, etc.)."""
-    browsers = {"chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe"}
-    browser_pids = {
-        p.info["pid"]
+def query_browser_media() -> Optional[Tuple[str, str]]:
+    """Detect (video_title, app_name) from browser windows (YouTube, Twitch, etc.)."""
+    browsers = {
+        "chrome.exe": "Chrome",
+        "msedge.exe": "Edge",
+        "firefox.exe": "Firefox",
+        "brave.exe": "Brave",
+        "opera.exe": "Opera",
+    }
+    pid_to_app = {
+        p.info["pid"]: browsers[(p.info.get("name") or "").lower()]
         for p in psutil.process_iter(["pid", "name"])
         if (p.info.get("name") or "").lower() in browsers
     }
-    if not browser_pids:
+    if not pid_to_app:
         return None
 
     keywords = ("youtube", "twitch", "netflix", "prime video", "hotstar", "crunchyroll", "vimeo")
-    found: List[str] = []
+    found: List[Tuple[str, str]] = []
     WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
     def _cb(hwnd: int, _lparam: int) -> bool:
@@ -263,7 +270,8 @@ def query_browser_media() -> Optional[str]:
             return True
         pid = wintypes.DWORD()
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-        if pid.value not in browser_pids:
+        app_name = pid_to_app.get(pid.value)
+        if not app_name:
             return True
         length = user32.GetWindowTextLengthW(hwnd)
         if length <= 0:
@@ -276,7 +284,7 @@ def query_browser_media() -> Optional[str]:
             for suffix in (" - Google Chrome", " - Microsoft Edge", " - Mozilla Firefox", " - Brave"):
                 if title.endswith(suffix):
                     title = title[: -len(suffix)]
-            found.append(title)
+            found.append((title, app_name))
             return False
         return True
 
@@ -428,28 +436,41 @@ class VectorIcon(QWidget):
 
 
 class SpotifyLogo(QWidget):
-    """Crisp anti-aliased Spotify logo widget."""
+    """Crisp anti-aliased media source logo (Spotify or Browser Video)."""
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
+        self.source = "spotify"
         self.setFixedSize(16, 16)
+
+    def set_source(self, source: str) -> None:
+        if self.source != source:
+            self.source = source
+            self.update()
 
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        p.setBrush(QColor("#1db954"))
-        p.setPen(Qt.NoPen)
-        p.drawEllipse(1, 1, 14, 14)
+        if self.source == "spotify":
+            p.setBrush(QColor("#1db954"))
+            p.setPen(Qt.NoPen)
+            p.drawEllipse(1, 1, 14, 14)
 
-        pen = QPen(QColor("#0b0f14"), 1.5, Qt.SolidLine, Qt.RoundCap)
-        p.setPen(pen)
-        p.drawArc(QRectF(3.5, 4.5, 9, 7), 35 * 16, 110 * 16)
-        pen.setWidthF(1.3)
-        p.setPen(pen)
-        p.drawArc(QRectF(4.2, 6.8, 7.6, 5.5), 35 * 16, 110 * 16)
-        pen.setWidthF(1.1)
-        p.setPen(pen)
-        p.drawArc(QRectF(5.0, 9.0, 6.0, 4.0), 35 * 16, 110 * 16)
+            pen = QPen(QColor("#0b0f14"), 1.5, Qt.SolidLine, Qt.RoundCap)
+            p.setPen(pen)
+            p.drawArc(QRectF(3.5, 4.5, 9, 7), 35 * 16, 110 * 16)
+            pen.setWidthF(1.3)
+            p.setPen(pen)
+            p.drawArc(QRectF(4.2, 6.8, 7.6, 5.5), 35 * 16, 110 * 16)
+            pen.setWidthF(1.1)
+            p.setPen(pen)
+            p.drawArc(QRectF(5.0, 9.0, 6.0, 4.0), 35 * 16, 110 * 16)
+        else:
+            p.setBrush(QColor("#38bdf8"))
+            p.setPen(Qt.NoPen)
+            p.drawRoundedRect(QRectF(1, 2, 14, 12), 3, 3)
+            p.setBrush(QColor("#0b0f14"))
+            p.drawPolygon([QPoint(6, 5), QPoint(6, 11), QPoint(11, 8)])
 
 
 class CockpitHud(QWidget):
@@ -672,7 +693,8 @@ class GameOverlay(QWidget):
         sp_layout.setContentsMargins(0, 2, 0, 0)
         sp_layout.setSpacing(8)
 
-        sp_layout.addWidget(SpotifyLogo(self.spotify_row))
+        self.media_logo = SpotifyLogo(self.spotify_row)
+        sp_layout.addWidget(self.media_logo)
 
         self.spotify_lbl = QLabel("", self.spotify_row)
         self.spotify_lbl.setStyleSheet(
@@ -892,7 +914,17 @@ class GameOverlay(QWidget):
                 plug = "AC" if bat.power_plugged else "BAT"
                 bat_str = f"{plug} {bat.percent:.0f}%"
 
-            song = query_spotify_song() or query_browser_media()
+            sp_song = query_spotify_song()
+            media_source = "spotify"
+            if sp_song:
+                song = sp_song
+            else:
+                br = query_browser_media()
+                if br:
+                    song = f"[{br[1]}] {br[0]}"
+                    media_source = "browser"
+                else:
+                    song = None
             spotify_line = ""
             spotify_pct = 0
             if song:
@@ -985,6 +1017,7 @@ class GameOverlay(QWidget):
                     ai_line=ai_line,
                     spotify_text=spotify_line,
                     spotify_pct=spotify_pct,
+                    media_source=media_source,
                     status_color=color,
                 )
 
@@ -1030,6 +1063,11 @@ class GameOverlay(QWidget):
         self._set_card_style(border)
 
         if snap.spotify_text:
+            self.media_logo.set_source(snap.media_source)
+            col = "#1db954" if snap.media_source == "spotify" else "#38bdf8"
+            self.spotify_lbl.setStyleSheet(
+                f"color: {col}; font-family: 'Segoe UI', 'Consolas'; font-size: 11px; font-weight: 600; background: transparent;"
+            )
             self.spotify_lbl.setText(snap.spotify_text)
             self.sp_bar.setValue(snap.spotify_pct)
             self.spotify_row.show()
