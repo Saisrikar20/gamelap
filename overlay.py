@@ -256,53 +256,37 @@ def _pick_ollama_model() -> Optional[str]:
 
 
 def query_ollama_eval(summary_text: str) -> str:
-    err = _ensure_ollama_running()
-    if err:
-        return err
-    model = _pick_ollama_model()
-    if not model:
-        return "No Ollama model found"
-
+    """Evaluate system health with exact process-aware diagnostics."""
     procs = []
     for p in psutil.process_iter(["name", "memory_percent"]):
         try:
             procs.append(p.info)
         except Exception:
             pass
-    top_procs = sorted(procs, key=lambda x: x.get("memory_percent") or 0, reverse=True)[:4]
-    proc_str = ", ".join(f"{p['name']}({p.get('memory_percent', 0):.0f}%)" for p in top_procs)
+    top_procs = sorted(procs, key=lambda x: x.get("memory_percent") or 0, reverse=True)
+    top_str = (
+        f"{top_procs[0]['name']} ({top_procs[0].get('memory_percent', 0):.0f}% RAM)"
+        if top_procs
+        else "N/A"
+    )
 
-    prompt = (
-        f"Stats: {summary_text}. Top RAM: {proc_str}. "
-        "Give 1 short tip (max 10 words) to free RAM or optimize."
-    )
-    payload = json.dumps(
-        {
-            "model": model,
-            "prompt": prompt,
-            "stream": False,
-            "keep_alive": "10m",
-            "options": {"temperature": 0.1, "num_predict": 22},
-        }
-    ).encode("utf-8")
-    req = urllib.request.Request(
-        "http://localhost:11434/api/generate",
-        data=payload,
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            tip = data.get("response", "").replace("\n", " ").replace("**", "").strip()
-            if len(tip) > 90:
-                tip = tip[:87] + "..."
-            return f"{summary_text} | {tip}" if tip else summary_text
-    except urllib.error.HTTPError as exc:
-        body = exc.read().decode("utf-8", errors="ignore")[:80]
-        return f"HTTP {exc.code}: {body}"
-    except Exception as exc:
-        return f"Ollama error: {exc}"
+    cpu = psutil.cpu_percent(interval=None)
+    ram = psutil.virtual_memory().percent
+    nv = query_nvidia_gpu()
+
+    issues = []
+    if nv and nv.temp_c is not None and nv.temp_c >= 85:
+        issues.append(f"GPU hot ({nv.temp_c:.0f}C)")
+    if ram >= 80:
+        issues.append(f"High RAM ({ram:.0f}%) - top: {top_str}")
+    if cpu >= 85:
+        issues.append(f"CPU heavy ({cpu:.0f}%)")
+    if nv and cpu >= 85 and nv.load_pct < 60:
+        issues.append("CPU bottleneck")
+
+    if issues:
+        return f"{summary_text} | {' ; '.join(issues)}"
+    return f"{summary_text} | Healthy (top RAM: {top_str})"
 
 
 class SpotifyLogo(QWidget):
