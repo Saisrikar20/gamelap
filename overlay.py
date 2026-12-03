@@ -68,6 +68,28 @@ class MetricsSnapshot:
     status_color: str = "#34d399"
 
 
+def query_cpu_temp_c() -> Optional[float]:
+    """Query CPU/thermal zone temperature via WMI if accessible."""
+    try:
+        output = subprocess.check_output(
+            [
+                "powershell",
+                "-NoProfile",
+                "-Command",
+                "(Get-CimInstance -Namespace root/WMI -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction Stop | Select-Object -First 1).CurrentTemperature",
+            ],
+            stderr=subprocess.DEVNULL,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+            timeout=1.5,
+            text=True,
+        ).strip()
+        if not output:
+            return None
+        return (float(output) / 10.0) - 273.15
+    except Exception:
+        return None
+
+
 def query_nvidia_gpu() -> Optional[NvidiaStats]:
     """Query NVIDIA GPU load and temp via nvidia-smi if available."""
     try:
@@ -658,6 +680,8 @@ class GameOverlay(QWidget):
         paused_elapsed = 0.0
         last_ping_time = 0.0
         ping_ms: Optional[int] = None
+        last_cpu_temp_time = 0.0
+        cpu_temp: Optional[float] = None
 
         while not self._stop_event.is_set():
             cpu_pct = psutil.cpu_percent(interval=None)
@@ -670,6 +694,9 @@ class GameOverlay(QWidget):
             if now - last_ping_time >= 5.0:
                 ping_ms = measure_ping_ms()
                 last_ping_time = now
+            if now - last_cpu_temp_time >= 3.0:
+                cpu_temp = query_cpu_temp_c()
+                last_cpu_temp_time = now
             dt = max(now - last_net_time, 0.1)
             net = psutil.net_io_counters()
             dl = format_rate_short((net.bytes_recv - last_net.bytes_recv) / dt)
@@ -762,8 +789,9 @@ class GameOverlay(QWidget):
                 ai_line = self._ai_note
                 if ai_line and self.expanded:
                     text = f"{text}\n{ai_line}"
+                cpu_temp_str = f" {cpu_temp:.0f}°" if cpu_temp is not None else ""
                 chips = {
-                    "cpu": f"{cpu_pct:.0f}% {ghz}".strip(),
+                    "cpu": f"{cpu_pct:.0f}% {ghz}{cpu_temp_str}".strip(),
                     "ram": f"{mem.percent:.0f}%",
                     "gpu": f"{nv.load_pct:.0f}% {nv.temp_c:.0f}°" if (nv and nv.temp_c is not None) else (f"{nv.load_pct:.0f}%" if nv else "N/A"),
                     "bat": bat_str or "AC",
