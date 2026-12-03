@@ -365,43 +365,41 @@ def _pick_ollama_model() -> Optional[str]:
         return None
 
 
-def query_ollama_eval(summary_text: str) -> str:
-    """Evaluate system health with exact process-aware diagnostics."""
+def query_ollama_eval(_summary_text: str) -> str:
+    """Actionable gaming-focused system diagnostics."""
     procs = []
-    for p in psutil.process_iter(["name", "memory_percent"]):
+    for p in psutil.process_iter(["name", "memory_info"]):
         try:
-            procs.append(p.info)
+            rss_mb = p.info["memory_info"].rss / (1024 * 1024)
+            procs.append((p.info["name"], rss_mb))
         except Exception:
             pass
-    top_procs = sorted(procs, key=lambda x: x.get("memory_percent") or 0, reverse=True)
-    top_str = (
-        f"{top_procs[0]['name']} ({top_procs[0].get('memory_percent', 0):.0f}% RAM)"
-        if top_procs
-        else "N/A"
-    )
+    procs.sort(key=lambda x: x[1], reverse=True)
+    top_name, top_mb = procs[0] if procs else ("N/A", 0.0)
+    top_str = f"{top_name} ({top_mb / 1024:.1f} GB)" if top_mb >= 1024 else f"{top_name} ({top_mb:.0f} MB)"
 
     cpu = psutil.cpu_percent(interval=None)
     ram = psutil.virtual_memory().percent
     nv = query_nvidia_gpu()
+    bat = psutil.sensors_battery()
 
-    issues = []
+    advice: List[str] = []
+    if bat is not None and not bat.power_plugged:
+        advice.append("<span style='color:#fbbf24'><b>On Battery</b></span> — plug in AC for full FPS")
     if nv and nv.temp_c is not None and nv.temp_c >= 85:
-        issues.append(f"GPU hot ({nv.temp_c:.0f}C)")
+        advice.append(f"<span style='color:#f85149'><b>GPU Hot ({nv.temp_c:.0f}°C)</b></span> — boost fans or cap FPS")
     if ram >= 80:
-        issues.append(f"High RAM ({ram:.0f}%) - top: {top_str}")
-    if cpu >= 85:
-        issues.append(f"CPU heavy ({cpu:.0f}%)")
+        advice.append(f"<span style='color:#f85149'><b>High RAM ({ram:.0f}%)</b></span> — close {top_str} to avoid stutter")
     if nv and cpu >= 85 and nv.load_pct < 60:
-        issues.append("CPU bottleneck")
+        advice.append("<span style='color:#fbbf24'><b>CPU-Bound</b></span> — lower physics/crowd settings")
+    elif nv and nv.load_pct >= 95 and cpu < 70:
+        advice.append("<span style='color:#38bdf8'><b>GPU-Maxed</b></span> — lower shadows/RT for more FPS")
 
-    if issues:
-        issue_html = " • ".join(f"<span style='color:#f85149'><b>{i}</b></span>" for i in issues)
-        return f"{issue_html} <span style='color:#94a3b8'>(CPU {cpu:.0f}%, RAM {ram:.0f}%)</span>"
+    if advice:
+        return " • ".join(advice)
     return (
-        f"<span style='color:#34d399'><b>System Healthy</b></span> "
-        f"<span style='color:#cbd5e1'>— CPU {cpu:.0f}%, RAM {ram:.0f}%</span>"
-        + (f"<span style='color:#cbd5e1'>, GPU {nv.load_pct:.0f}% ({nv.temp_c:.0f}°C)</span>" if nv and nv.temp_c is not None else "")
-        + f"<span style='color:#94a3b8'> • Top RAM: {top_str}</span>"
+        f"<span style='color:#34d399'><b>Optimal for Gaming</b></span> "
+        f"<span style='color:#cbd5e1'>— good headroom (top RAM: {top_str})</span>"
     )
 
 
