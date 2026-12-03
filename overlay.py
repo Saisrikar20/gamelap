@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
 GWL_EXSTYLE = -20
 WS_EX_LAYERED = 0x00080000
 WS_EX_TRANSPARENT = 0x00000020
+VK_CONTROL = 0x11
 VK_F6 = 0x75
 VK_F7 = 0x76
 VK_F8 = 0x77
@@ -288,8 +289,14 @@ def query_ollama_eval(summary_text: str) -> str:
         issues.append("CPU bottleneck")
 
     if issues:
-        return f"{summary_text} | {' ; '.join(issues)}"
-    return f"{summary_text} | Healthy (top RAM: {top_str})"
+        issue_html = " • ".join(f"<span style='color:#f85149'><b>{i}</b></span>" for i in issues)
+        return f"{issue_html} <span style='color:#94a3b8'>(CPU {cpu:.0f}%, RAM {ram:.0f}%)</span>"
+    return (
+        f"<span style='color:#34d399'><b>System Healthy</b></span> "
+        f"<span style='color:#cbd5e1'>— CPU {cpu:.0f}%, RAM {ram:.0f}%</span>"
+        + (f"<span style='color:#cbd5e1'>, GPU {nv.load_pct:.0f}% ({nv.temp_c:.0f}°C)</span>" if nv and nv.temp_c is not None else "")
+        + f"<span style='color:#94a3b8'> • Top RAM: {top_str}</span>"
+    )
 
 
 class VectorIcon(QWidget):
@@ -476,18 +483,28 @@ class GameOverlay(QWidget):
         sp_layout.addWidget(self.spotify_lbl)
 
         self.sp_bar = QProgressBar(self.spotify_row)
-        self.sp_bar.setFixedSize(96, 6)
-        self.sp_bar.setRange(0, 100)
+        self.sp_bar.setFixedSize(72, 4)
+        self.sp_bar.setRange(0, 0)
         self.sp_bar.setTextVisible(False)
         self.sp_bar.setStyleSheet(
-            "QProgressBar { background: rgba(255,255,255,0.12); border-radius: 3px; border: none; }"
-            "QProgressBar::chunk { background: #1db954; border-radius: 3px; }"
+            "QProgressBar { background: rgba(255,255,255,0.12); border-radius: 2px; border: none; }"
+            "QProgressBar::chunk { background: #1db954; border-radius: 2px; }"
         )
         sp_layout.addWidget(self.sp_bar)
         sp_layout.addStretch()
 
         self.spotify_row.hide()
         card_layout.addWidget(self.spotify_row)
+
+        self.ai_lbl = QLabel("", self.card)
+        self.ai_lbl.setTextFormat(Qt.RichText)
+        self.ai_lbl.setWordWrap(True)
+        self.ai_lbl.setMaximumWidth(540)
+        self.ai_lbl.setStyleSheet(
+            "color: #e2e8f0; font-family: 'Segoe UI'; font-size: 11px; background: transparent;"
+        )
+        self.ai_lbl.hide()
+        card_layout.addWidget(self.ai_lbl)
 
         self._set_card_style("#34d399")
 
@@ -585,37 +602,39 @@ class GameOverlay(QWidget):
             self._save_position()
 
     def _poll_hotkeys(self) -> None:
-        f6 = bool(user32.GetAsyncKeyState(VK_F6) & 0x8000)
+        ctrl = bool(user32.GetAsyncKeyState(VK_CONTROL) & 0x8000)
+
+        f6 = ctrl and bool(user32.GetAsyncKeyState(VK_F6) & 0x8000)
         if f6 and not self._f6_down:
             send_media_key(VK_MEDIA_PREV_TRACK)
         self._f6_down = f6
 
-        f7 = bool(user32.GetAsyncKeyState(VK_F7) & 0x8000)
+        f7 = ctrl and bool(user32.GetAsyncKeyState(VK_F7) & 0x8000)
         if f7 and not self._f7_down:
             send_media_key(VK_MEDIA_NEXT_TRACK)
         self._f7_down = f7
 
-        f8 = bool(user32.GetAsyncKeyState(VK_F8) & 0x8000)
+        f8 = ctrl and bool(user32.GetAsyncKeyState(VK_F8) & 0x8000)
         if f8 and not self._f8_down:
             send_media_key(VK_MEDIA_PLAY_PAUSE)
         self._f8_down = f8
 
-        f9 = bool(user32.GetAsyncKeyState(VK_F9) & 0x8000)
+        f9 = ctrl and bool(user32.GetAsyncKeyState(VK_F9) & 0x8000)
         if f9 and not self._f9_down:
             self._toggle_visible()
         self._f9_down = f9
 
-        f10 = bool(user32.GetAsyncKeyState(VK_F10) & 0x8000)
+        f10 = ctrl and bool(user32.GetAsyncKeyState(VK_F10) & 0x8000)
         if f10 and not self._f10_down and self.visible_state:
             self._toggle_drag()
         self._f10_down = f10
 
-        f11 = bool(user32.GetAsyncKeyState(VK_F11) & 0x8000)
+        f11 = ctrl and bool(user32.GetAsyncKeyState(VK_F11) & 0x8000)
         if f11 and not self._f11_down and self.visible_state:
             threading.Thread(target=self._run_ai_eval, daemon=True).start()
         self._f11_down = f11
 
-        f12 = bool(user32.GetAsyncKeyState(VK_F12) & 0x8000)
+        f12 = ctrl and bool(user32.GetAsyncKeyState(VK_F12) & 0x8000)
         if f12 and not self._f12_down and self.visible_state:
             self.expanded = not self.expanded
         self._f12_down = f12
@@ -764,13 +783,19 @@ class GameOverlay(QWidget):
     def _refresh_ui(self) -> None:
         with self._lock:
             snap = self._snapshot
-        if self.expanded or snap.ai_line:
-            self.compact_row.setVisible(not self.expanded)
-            self.stats_lbl.setText(snap.ai_line if (not self.expanded and snap.ai_line) else snap.text)
+        if self.expanded:
+            self.compact_row.hide()
+            self.stats_lbl.setText(snap.text)
             self.stats_lbl.show()
         else:
             self.compact_row.show()
             self.stats_lbl.hide()
+
+        if snap.ai_line:
+            self.ai_lbl.setText(snap.ai_line)
+            self.ai_lbl.show()
+        else:
+            self.ai_lbl.hide()
         if snap.chips:
             for k, val in snap.chips.items():
                 if k in self.chip_labels:
