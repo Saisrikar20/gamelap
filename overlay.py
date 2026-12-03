@@ -36,6 +36,8 @@ GWL_EXSTYLE = -20
 WS_EX_LAYERED = 0x00080000
 WS_EX_TRANSPARENT = 0x00000020
 VK_CONTROL = 0x11
+VK_F4 = 0x73
+VK_F5 = 0x74
 VK_F6 = 0x75
 VK_F7 = 0x76
 VK_F8 = 0x77
@@ -46,6 +48,7 @@ VK_F12 = 0x7B
 VK_MEDIA_NEXT_TRACK = 0xB0
 VK_MEDIA_PREV_TRACK = 0xB1
 VK_MEDIA_PLAY_PAUSE = 0xB3
+VK_VOLUME_MUTE = 0xAD
 KEYEVENTF_KEYUP = 0x0002
 CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
 
@@ -626,6 +629,8 @@ class GameOverlay(QWidget):
         self.visible_state = True
         self.click_through = True
         self.expanded = False
+        self._f4_down = False
+        self._f5_down = False
         self._f6_down = False
         self._f7_down = False
         self._f8_down = False
@@ -857,8 +862,31 @@ class GameOverlay(QWidget):
         if not self.click_through and event.button() == Qt.LeftButton:
             self._save_position()
 
+    def _take_screenshot(self) -> None:
+        try:
+            pics = os.path.join(os.path.expanduser("~"), "Pictures", "GameLap")
+            os.makedirs(pics, exist_ok=True)
+            fname = time.strftime("screenshot_%Y%m%d_%H%M%S.png")
+            path = os.path.join(pics, fname)
+            QApplication.primaryScreen().grabWindow(0).save(path, "png")
+            with self._lock:
+                self._ai_note = f"<span style='color:#38bdf8'><b>Screenshot saved</b></span> — {fname}"
+                self._ai_note_expires = time.monotonic() + 4.0
+        except Exception:
+            pass
+
     def _poll_hotkeys(self) -> None:
         ctrl = bool(user32.GetAsyncKeyState(VK_CONTROL) & 0x8000)
+
+        f4 = ctrl and bool(user32.GetAsyncKeyState(VK_F4) & 0x8000)
+        if f4 and not self._f4_down:
+            self._take_screenshot()
+        self._f4_down = f4
+
+        f5 = ctrl and bool(user32.GetAsyncKeyState(VK_F5) & 0x8000)
+        if f5 and not self._f5_down:
+            send_media_key(VK_VOLUME_MUTE)
+        self._f5_down = f5
 
         f6 = ctrl and bool(user32.GetAsyncKeyState(VK_F6) & 0x8000)
         if f6 and not self._f6_down:
