@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QMenu,
     QProgressBar,
+    QPushButton,
     QSystemTrayIcon,
     QVBoxLayout,
     QWidget,
@@ -264,7 +265,7 @@ def query_browser_media() -> Optional[Tuple[str, str]]:
     if not pid_to_app:
         return None
 
-    keywords = ("youtube", "twitch", "netflix", "prime video", "hotstar", "crunchyroll", "vimeo")
+    ignore = ("new tab", "settings", "extensions", "downloads", "history", "blank")
     found: List[Tuple[str, str]] = []
     WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
@@ -283,22 +284,22 @@ def query_browser_media() -> Optional[Tuple[str, str]]:
         user32.GetWindowTextW(hwnd, buf, length + 1)
         title = buf.value.strip()
         low = title.lower()
-        if any(k in low for k in keywords):
-            site = "browser"
-            if "youtube" in low:
-                site = "youtube"
-            elif "twitch" in low:
-                site = "twitch"
-            elif "netflix" in low:
-                site = "netflix"
-            elif "prime video" in low:
-                site = "prime"
-            for suffix in (" - Google Chrome", " - Microsoft Edge", " - Mozilla Firefox", " - Brave"):
-                if title.endswith(suffix):
-                    title = title[: -len(suffix)]
-            found.append((title, site))
-            return False
-        return True
+        if not title or any(ig in low for ig in ignore):
+            return True
+        site = "browser"
+        if "youtube" in low:
+            site = "youtube"
+        elif "twitch" in low:
+            site = "twitch"
+        elif "netflix" in low:
+            site = "netflix"
+        elif "prime video" in low:
+            site = "prime"
+        for suffix in (" - Google Chrome", " - Microsoft Edge", " - Mozilla Firefox", " - Brave", " - Opera"):
+            if title.endswith(suffix):
+                title = title[: -len(suffix)]
+        found.append((title, site))
+        return False
 
     user32.EnumWindows(WNDENUMPROC(_cb), 0)
     return found[0] if found else None
@@ -647,6 +648,36 @@ class GameOverlay(QWidget):
         self.ai_lbl.hide()
         card_layout.addWidget(self.ai_lbl)
 
+        self.toolbar_row = QWidget(self.card)
+        self.toolbar_row.setStyleSheet("background: transparent;")
+        tb_layout = QHBoxLayout(self.toolbar_row)
+        tb_layout.setContentsMargins(0, 2, 0, 0)
+        tb_layout.setSpacing(4)
+        btn_style = (
+            "QPushButton { background: rgba(255,255,255,0.08); color: #e2e8f0; "
+            "border: 1px solid rgba(255,255,255,0.15); border-radius: 5px; "
+            "padding: 2px 6px; font-family: 'Segoe UI'; font-size: 10px; font-weight: 600; }"
+            "QPushButton:hover { background: rgba(56,189,248,0.25); border-color: #38bdf8; }"
+        )
+        actions = [
+            ("|<", lambda: send_media_key(VK_MEDIA_PREV_TRACK)),
+            (">/||", lambda: send_media_key(VK_MEDIA_PLAY_PAUSE)),
+            (">|", lambda: send_media_key(VK_MEDIA_NEXT_TRACK)),
+            ("MUTE", lambda: send_media_key(VK_VOLUME_MUTE)),
+            ("CAP", self._take_screenshot),
+            ("EVAL", lambda: threading.Thread(target=self._run_ai_eval, daemon=True).start()),
+            ("EXP", self._toggle_expanded),
+            ("LOCK", self._toggle_drag),
+        ]
+        for label, cb in actions:
+            b = QPushButton(label, self.toolbar_row)
+            b.setStyleSheet(btn_style)
+            b.clicked.connect(cb)
+            tb_layout.addWidget(b)
+        tb_layout.addStretch()
+        self.toolbar_row.hide()
+        card_layout.addWidget(self.toolbar_row)
+
         self._set_card_style("#34d399")
 
     def _load_position(self) -> None:
@@ -713,6 +744,7 @@ class GameOverlay(QWidget):
     def _toggle_drag(self) -> None:
         self.click_through = not self.click_through
         self._apply_click_through(self.click_through)
+        self.toolbar_row.setVisible(not self.click_through)
 
     def _set_card_style(self, border_color: str) -> None:
         self.card.setStyleSheet(
