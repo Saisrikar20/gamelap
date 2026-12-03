@@ -561,6 +561,7 @@ class GameOverlay(QWidget):
         last_net_time = time.monotonic()
         last_song: Optional[str] = None
         song_start = time.monotonic()
+        paused_elapsed = 0.0
         last_ping_time = 0.0
         ping_ms: Optional[int] = None
 
@@ -595,13 +596,18 @@ class GameOverlay(QWidget):
                 if song != last_song:
                     last_song = song
                     song_start = time.monotonic()
+                    paused_elapsed = 0.0
+                elif paused_elapsed > 0.0:
+                    song_start = time.monotonic() - paused_elapsed
+                    paused_elapsed = 0.0
                 elapsed = int(time.monotonic() - song_start)
                 mins, secs = divmod(elapsed, 60)
                 spotify_pct = min(100, int((elapsed % 210) / 210.0 * 100))
                 short_song = song if len(song) <= 32 else song[:29] + "..."
                 spotify_line = f"{short_song}  [{mins}:{secs:02d}]"
             else:
-                last_song = None
+                if last_song is not None and paused_elapsed == 0.0:
+                    paused_elapsed = time.monotonic() - song_start
 
             if self.expanded:
                 ram_used = mem.used / (1024 ** 3)
