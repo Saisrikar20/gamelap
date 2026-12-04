@@ -444,44 +444,60 @@ class VectorIcon(QWidget):
 
 
 def make_btn_icon(kind: str) -> QIcon:
-    """Create crisp 14x14 monochrome vector QIcon for toolbar buttons."""
-    pix = QPixmap(14, 14)
+    """Create crisp 2x HiDPI anti-aliased vector QIcon for toolbar buttons."""
+    pix = QPixmap(28, 28)
+    pix.setDevicePixelRatio(2.0)
     pix.fill(Qt.transparent)
     p = QPainter(pix)
     p.setRenderHint(QPainter.Antialiasing)
-    pen = QPen(QColor("#e2e8f0"), 1.4, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+
+    colors = {
+        "prev": "#e2e8f0",
+        "play": "#1db954",
+        "next": "#e2e8f0",
+        "mute": "#f87171",
+        "cap": "#38bdf8",
+        "eval": "#34d399",
+        "exp": "#a78bfa",
+        "lock": "#fbbf24",
+    }
+    col = QColor(colors.get(kind, "#e2e8f0"))
+    pen = QPen(col, 1.35, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
     p.setPen(pen)
-    p.setBrush(QColor("#e2e8f0"))
+    p.setBrush(col)
 
     if kind == "prev":
-        p.drawRect(2, 3, 1.5, 8)
-        p.drawPolygon([QPoint(11, 3), QPoint(11, 11), QPoint(5, 7)])
+        p.drawRoundedRect(QRectF(2.5, 3.5, 1.6, 7), 0.6, 0.6)
+        p.drawPolygon([QPoint(11, 3), QPoint(11, 11), QPoint(5.5, 7)])
     elif kind == "play":
-        p.drawPolygon([QPoint(3, 3), QPoint(3, 11), QPoint(8, 7)])
-        p.drawRect(9.5, 3.5, 1.5, 7)
+        p.drawPolygon([QPoint(3.5, 3), QPoint(3.5, 11), QPoint(10.5, 7)])
     elif kind == "next":
-        p.drawPolygon([QPoint(3, 3), QPoint(3, 11), QPoint(9, 7)])
-        p.drawRect(10.5, 3, 1.5, 8)
+        p.drawPolygon([QPoint(3, 3), QPoint(3, 11), QPoint(8.5, 7)])
+        p.drawRoundedRect(QRectF(9.8, 3.5, 1.6, 7), 0.6, 0.6)
     elif kind == "mute":
-        p.drawPolygon([QPoint(2, 5), QPoint(5, 5), QPoint(8, 2.5), QPoint(8, 11.5), QPoint(5, 9), QPoint(2, 9)])
-        p.setPen(QPen(QColor("#f87171"), 1.5, Qt.SolidLine, Qt.RoundCap))
-        p.drawLine(10, 5, 13, 9)
-        p.drawLine(13, 5, 10, 9)
+        p.drawPolygon([QPoint(2, 5.2), QPoint(4.8, 5.2), QPoint(7.8, 2.8), QPoint(7.8, 11.2), QPoint(4.8, 8.8), QPoint(2, 8.8)])
+        p.drawLine(10, 5, 12.5, 9)
+        p.drawLine(12.5, 5, 10, 9)
     elif kind == "cap":
         p.setBrush(Qt.NoBrush)
-        p.drawRoundedRect(QRectF(1.5, 3.5, 11, 8), 1.5, 1.5)
-        p.drawEllipse(QRectF(5, 5.5, 4, 4))
+        p.drawRoundedRect(QRectF(1.8, 4, 10.4, 7.5), 1.8, 1.8)
+        p.drawLine(5, 4, 5.8, 2.5)
+        p.drawLine(5.8, 2.5, 8.2, 2.5)
+        p.drawLine(8.2, 2.5, 9, 4)
+        p.drawEllipse(QRectF(5.2, 5.8, 3.6, 3.6))
     elif kind == "eval":
         p.setBrush(Qt.NoBrush)
-        p.drawPolyline([QPoint(1, 7), QPoint(4, 7), QPoint(6, 3), QPoint(8, 11), QPoint(10, 7), QPoint(13, 7)])
+        p.drawPolyline([QPoint(1.5, 7), QPoint(4, 7), QPoint(5.8, 3), QPoint(8.2, 11), QPoint(10, 7), QPoint(12.5, 7)])
     elif kind == "exp":
         p.setBrush(Qt.NoBrush)
-        p.drawRect(2, 2, 10, 10)
-        p.drawLine(2, 5, 12, 5)
+        p.drawPolyline([QPoint(2.5, 5.5), QPoint(2.5, 2.5), QPoint(5.5, 2.5)])
+        p.drawPolyline([QPoint(8.5, 2.5), QPoint(11.5, 2.5), QPoint(11.5, 5.5)])
+        p.drawPolyline([QPoint(2.5, 8.5), QPoint(2.5, 11.5), QPoint(5.5, 11.5)])
+        p.drawPolyline([QPoint(8.5, 11.5), QPoint(11.5, 11.5), QPoint(11.5, 8.5)])
     elif kind == "lock":
         p.setBrush(Qt.NoBrush)
-        p.drawRoundedRect(QRectF(3, 6, 8, 6), 1.5, 1.5)
-        p.drawArc(QRectF(4.5, 2, 5, 6), 0, 180 * 16)
+        p.drawRoundedRect(QRectF(3.2, 6, 7.6, 5.8), 1.6, 1.6)
+        p.drawArc(QRectF(4.6, 2.2, 4.8, 5.5), 0, 180 * 16)
 
     p.end()
     return QIcon(pix)
