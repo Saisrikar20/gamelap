@@ -652,22 +652,24 @@ class GameOverlay(QWidget):
         c_layout.setSpacing(10)
 
         self.chip_labels: dict[str, QLabel] = {}
-        for kind, color in (
-            ("cpu", "#38bdf8"),
-            ("ram", "#a78bfa"),
-            ("gpu", "#34d399"),
-            ("bat", "#fbbf24"),
-            ("net", "#94a3b8"),
+        for kind, color, bg_tint in (
+            ("cpu", "#38bdf8", "rgba(56, 189, 248, 0.12)"),
+            ("ram", "#a78bfa", "rgba(167, 139, 250, 0.12)"),
+            ("gpu", "#34d399", "rgba(52, 211, 153, 0.12)"),
+            ("bat", "#fbbf24", "rgba(251, 191, 36, 0.12)"),
+            ("net", "#94a3b8", "rgba(148, 163, 184, 0.10)"),
         ):
             chip = QWidget(self.compact_row)
-            chip.setStyleSheet("background: transparent;")
+            chip.setStyleSheet(
+                f"background: {bg_tint}; border-radius: 7px; padding: 1px 5px;"
+            )
             ch_l = QHBoxLayout(chip)
-            ch_l.setContentsMargins(0, 0, 0, 0)
-            ch_l.setSpacing(4)
+            ch_l.setContentsMargins(5, 2, 6, 2)
+            ch_l.setSpacing(5)
             ch_l.addWidget(VectorIcon(kind, color, chip))
             lbl = QLabel("--", chip)
             lbl.setStyleSheet(
-                "color: #f8fafc; font-family: 'Cascadia Mono', 'Consolas'; font-size: 12px; font-weight: 600; background: transparent;"
+                "color: #f8fafc; font-family: 'Cascadia Mono', 'Consolas'; font-size: 11px; font-weight: 700; background: transparent;"
             )
             ch_l.addWidget(lbl)
             self.chip_labels[kind] = lbl
@@ -827,8 +829,9 @@ class GameOverlay(QWidget):
 
     def _set_card_style(self, border_color: str) -> None:
         self.card.setStyleSheet(
-            f"#card {{ background-color: rgba(11, 15, 20, 225); "
-            f"border: 1.5px solid {border_color}; border-radius: 12px; }}"
+            f"#card {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:1, "
+            f"stop:0 rgba(15, 23, 42, 238), stop:1 rgba(9, 13, 22, 238)); "
+            f"border: 1.5px solid {border_color}; border-radius: 14px; }}"
         )
 
     def _apply_click_through(self, enabled: bool) -> None:
