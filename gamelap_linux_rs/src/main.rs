@@ -1,492 +1,453 @@
-use gtk4::glib;
-use gtk4::prelude::*;
-use libadwaita as adw;
-use adw::prelude::*;
-use std::cell::RefCell;
+use eframe::egui;
+use std::net::{SocketAddr, TcpStream};
 use std::process::Command;
-use std::rc::Rc;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use sysinfo::{Networks, ProcessesToUpdate, System};
 
-const CSS: &str = r#"
-window {
-    background: transparent;
-}
-.hud-card {
-    background-color: rgba(9, 13, 22, 0.92);
-    border-radius: 11px;
-    border: 1.5px solid #34d399;
-    padding: 5px 8px;
-}
-.hud-card.warn {
-    border-color: #fbbf24;
-}
-.hud-card.crit {
-    border-color: #f85149;
-}
-.chip {
-    border-radius: 6px;
-    padding: 2px 6px;
-    font-family: monospace;
-    font-weight: 700;
-    font-size: 11.5px;
-    color: #f8fafc;
-}
-.chip-cpu { background-color: rgba(56, 189, 248, 0.14); border: 1px solid rgba(56, 189, 248, 0.35); }
-.chip-ram { background-color: rgba(167, 139, 250, 0.14); border: 1px solid rgba(167, 139, 250, 0.35); }
-.chip-gpu { background-color: rgba(52, 211, 153, 0.14); border: 1px solid rgba(52, 211, 153, 0.35); }
-.chip-bat { background-color: rgba(251, 191, 36, 0.14); border: 1px solid rgba(251, 191, 36, 0.35); }
-.chip-net { background-color: rgba(148, 163, 184, 0.12); border: 1px solid rgba(148, 163, 184, 0.30); }
-.media-bar {
-    background-color: rgba(29, 185, 84, 0.12);
-    border: 1px solid rgba(29, 185, 84, 0.30);
-    border-radius: 8px;
-    padding: 4px 8px;
-}
-.media-label {
-    color: #1db954;
-    font-weight: 600;
-    font-size: 13px;
-}
-.hud-btn {
-    background: transparent;
-    border: none;
-    border-radius: 6px;
-    padding: 4px;
-    color: #94a3b8;
-}
-.hud-btn:hover {
-    background-color: rgba(255, 255, 255, 0.12);
-    color: #f8fafc;
-}
-.proc-label {
-    font-family: monospace;
-    font-size: 12.5px;
-    color: #e2e8f0;
-}
-.clock-label {
-    font-family: monospace;
-    font-size: 12px;
-    color: #94a3b8;
-}
-progressbar trough {
-    min-height: 6px;
-    border-radius: 3px;
-    background-color: rgba(255, 255, 255, 0.14);
-}
-progressbar progress {
-    min-height: 6px;
-    border-radius: 3px;
-    background-color: #1db954;
-}
-"#;
+struct GameLapLinux {
+    sys: System,
+    networks: Networks,
+    last_refresh: Instant,
+    last_ping: Instant,
+    ping_ms: Option<u128>,
 
-fn query_cpu_temp() -> Option<f32> {
-    for zone in 0..8 {
-        let path = format!("/sys/class/thermal/thermal_zone{zone}/temp");
-        if let Ok(raw) = std::fs::read_to_string(path) {
-            if let Ok(milli) = raw.trim().parse::<f32>() {
-                if milli > 1000.0 && milli < 150000.0 {
-                    return Some(milli / 1000.0);
-                }
-            }
+    cpu_pct: f32,
+    cpu_ghz: f32,
+    cpu_temp: Option<f32>,
+    ram_pct: f32,
+    ram_used_gb: f64,
+    ram_tot_gb: f64,
+    gpu_pct: Option<f32>,
+    gpu_temp: Option<f32>,
+    bat_str: String,
+    on_battery: bool,
+    dl_str: String,
+    ul_str: String,
+
+    // Media
+    media_title: String,
+    media_source: String, // "spotify" | "youtube" | "twitch" | "netflix" | "other"
+    last_song: Option<String>,
+    song_start: Instant,
+    paused_elapsed: f64,
+    media_pct: f32,
+
+    // UI state
+    expanded: bool,
+    locked: bool,
+    diag_text: Option<(String, egui::Color32)>,
+    diag_expires: Instant,
+    top_procs: Vec<(String, f64)>,
+}
+
+impl Default for GameLapLinux {
+    fn default() -> Self {
+        let mut sys = System::new_all();
+        sys.refresh_all();
+        Self {
+            sys,
+            networks: Networks::new_with_refreshed_list(),
+            last_refresh: Instant::now() - Duration::from_secs(2),
+            last_ping: Instant::now() - Duration::from_secs(10),
+            ping_ms: None,
+            cpu_pct: 0.0,
+            cpu_ghz: 0.0,
+            cpu_temp: None,
+            ram_pct: 0.0,
+            ram_used_gb: 0.0,
+            ram_tot_gb: 0.0,
+            gpu_pct: None,
+            gpu_temp: None,
+            bat_str: String::new(),
+            on_battery: false,
+            dl_str: "0K".into(),
+            ul_str: "0K".into(),
+            media_title: String::new(),
+            media_source: "other".into(),
+            last_song: None,
+            song_start: Instant::now(),
+            paused_elapsed: 0.0,
+            media_pct: -1.0,
+            expanded: false,
+            locked: false,
+            diag_text: None,
+            diag_expires: Instant::now(),
+            top_procs: Vec::new(),
         }
     }
-    None
 }
 
-fn query_battery() -> Option<u8> {
-    for bat in ["BAT0", "BAT1"] {
-        let path = format!("/sys/class/power_supply/{bat}/capacity");
-        if let Ok(raw) = std::fs::read_to_string(path) {
-            if let Ok(pct) = raw.trim().parse::<u8>() {
-                return Some(pct);
-            }
-        }
+fn format_rate(bytes_per_sec: f64) -> String {
+    let mb = bytes_per_sec / (1024.0 * 1024.0);
+    if mb >= 1.0 {
+        format!("{:.1}M", mb)
+    } else {
+        format!("{:.0}K", bytes_per_sec / 1024.0)
     }
-    None
 }
 
-fn query_gpu() -> String {
+fn measure_ping_ms() -> Option<u128> {
+    let addr: SocketAddr = "1.1.1.1:443".parse().ok()?;
+    let t0 = Instant::now();
+    TcpStream::connect_timeout(&addr, Duration::from_millis(1200)).ok()?;
+    Some(t0.elapsed().as_millis())
+}
+
+fn query_gpu() -> (Option<f32>, Option<f32>) {
     if let Ok(out) = Command::new("nvidia-smi")
-        .args([
-            "--query-gpu=utilization.gpu,temperature.gpu",
-            "--format=csv,noheader,nounits",
-        ])
+        .args(["--query-gpu=utilization.gpu,temperature.gpu", "--format=csv,noheader,nounits"])
         .output()
     {
         if out.status.success() {
             let s = String::from_utf8_lossy(&out.stdout);
             let parts: Vec<&str> = s.trim().split(',').collect();
             if parts.len() >= 2 {
-                return format!("GPU {}% {}°C", parts[0].trim(), parts[1].trim());
+                return (parts[0].trim().parse().ok(), parts[1].trim().parse().ok());
             }
         }
     }
-    if let Ok(busy) = std::fs::read_to_string("/sys/class/drm/card0/device/gpu_busy_percent") {
-        return format!("GPU {}%", busy.trim());
-    }
-    String::new()
+    let busy = std::fs::read_to_string("/sys/class/drm/card0/device/gpu_busy_percent")
+        .ok()
+        .and_then(|s| s.trim().parse::<f32>().ok());
+    (busy, None)
 }
 
-fn query_media() -> (String, Option<f64>) {
-    if let Ok(out) = Command::new("playerctl")
-        .args([
-            "metadata",
-            "--format",
-            "{{playerName}}|{{artist}}|{{title}}|{{position}}|{{mpris:length}}",
-        ])
+fn query_battery() -> (String, bool) {
+    let cap = std::fs::read_to_string("/sys/class/power_supply/BAT0/capacity")
+        .or_else(|_| std::fs::read_to_string("/sys/class/power_supply/BAT1/capacity"))
+        .ok()
+        .and_then(|s| s.trim().parse::<u32>().ok());
+    let ac = std::fs::read_to_string("/sys/class/power_supply/AC/online")
+        .or_else(|_| std::fs::read_to_string("/sys/class/power_supply/ADP1/online"))
+        .ok()
+        .map(|s| s.trim() == "1")
+        .unwrap_or(true);
+    match cap {
+        Some(pct) => (format!("{} {}%", if ac { "AC" } else { "BAT" }, pct), !ac),
+        None => (String::new(), false),
+    }
+}
+
+fn query_media() -> Option<(String, String)> {
+    let out = Command::new("playerctl")
+        .args(["metadata", "--format", "{{playerName}}|{{artist}} - {{title}}"])
         .output()
-    {
-        if out.status.success() {
-            let raw = String::from_utf8_lossy(&out.stdout);
-            let parts: Vec<&str> = raw.trim().splitn(5, '|').collect();
-            if parts.len() >= 3 {
-                let player = parts[0].trim();
-                let artist = parts[1].trim();
-                let title = parts[2].trim();
-                if title.is_empty() && artist.is_empty() {
-                    return (String::new(), None);
-                }
-                let text = if artist.is_empty() {
-                    format!("{player}: {title}")
-                } else {
-                    format!("{player}: {artist} - {title}")
-                };
-                let pct = if parts.len() == 5 {
-                    let pos = parts[3].trim().parse::<f64>().ok();
-                    let len = parts[4].trim().parse::<f64>().ok();
-                    match (pos, len) {
-                        (Some(p), Some(l)) if l > 0.0 => Some((p / l).clamp(0.0, 1.0)),
-                        _ => None,
-                    }
-                } else {
-                    None
-                };
-                return (text, pct);
-            }
-        }
+        .ok()?;
+    if !out.status.success() {
+        return None;
     }
-    (String::new(), None)
-}
-
-fn toggle_mute() {
-    if Command::new("pactl")
-        .args(["set-sink-mute", "@DEFAULT_SINK@", "toggle"])
-        .spawn()
-        .is_err()
-    {
-        let _ = Command::new("amixer").args(["set", "Master", "toggle"]).spawn();
+    let raw = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let (player, title) = raw.split_once('|')?;
+    let title = title.trim().trim_start_matches(" - ").to_string();
+    if title.is_empty() {
+        return None;
     }
-}
-
-fn take_screenshot() {
-    let ts = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let path = format!(
-        "{}/Pictures/GameLap_{ts}.png",
-        std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string())
-    );
-    if Command::new("xfce4-screenshooter")
-        .args(["-f", "-s", &path])
-        .spawn()
-        .is_err()
-    {
-        let _ = Command::new("scrot").arg(&path).spawn();
-    }
-}
-
-fn playerctl_cmd(arg: &str) {
-    let _ = Command::new("playerctl").arg(arg).spawn();
-}
-
-fn format_net_rate(kb_per_sec: f64) -> String {
-    if kb_per_sec >= 1024.0 {
-        format!("{:.1}M", kb_per_sec / 1024.0)
+    let low = format!("{} {}", player, title).to_lowercase();
+    let src = if low.contains("spotify") {
+        "spotify"
+    } else if low.contains("youtube") {
+        "youtube"
+    } else if low.contains("twitch") {
+        "twitch"
+    } else if low.contains("netflix") {
+        "netflix"
     } else {
-        format!("{:.0}K", kb_per_sec)
+        "other"
+    };
+    Some((title, src.to_string()))
+}
+
+fn run_diagnostics(
+    cpu: f32,
+    ram: f32,
+    gpu: Option<f32>,
+    gpu_temp: Option<f32>,
+    on_bat: bool,
+    top_procs: &[(String, f64)],
+) -> (String, egui::Color32) {
+    let top_str = top_procs
+        .first()
+        .map(|(n, mb)| {
+            if *mb >= 1024.0 {
+                format!("{} ({:.1} GB)", n, mb / 1024.0)
+            } else {
+                format!("{} ({:.0} MB)", n, mb)
+            }
+        })
+        .unwrap_or_else(|| "N/A".into());
+
+    if on_bat {
+        return (
+            "On Battery — plug in AC for full FPS".into(),
+            egui::Color32::from_rgb(251, 191, 36),
+        );
+    }
+    if let Some(t) = gpu_temp {
+        if t >= 85.0 {
+            return (
+                format!("GPU Hot ({:.0}°C) — boost fans or cap FPS", t),
+                egui::Color32::from_rgb(248, 81, 73),
+            );
+        }
+    }
+    if ram >= 80.0 {
+        return (
+            format!("High RAM ({:.0}%) — close {} to avoid stutter", ram, top_str),
+            egui::Color32::from_rgb(248, 81, 73),
+        );
+    }
+    if let Some(g) = gpu {
+        if cpu >= 85.0 && g < 60.0 {
+            return (
+                "CPU-Bound — lower physics/crowd settings".into(),
+                egui::Color32::from_rgb(251, 191, 36),
+            );
+        }
+        if g >= 95.0 && cpu < 70.0 {
+            return (
+                "GPU-Maxed — lower shadows/RT for more FPS".into(),
+                egui::Color32::from_rgb(56, 189, 248),
+            );
+        }
+    }
+    (
+        format!("Optimal for Gaming — good headroom (top RAM: {})", top_str),
+        egui::Color32::from_rgb(52, 211, 153),
+    )
+}
+
+fn badge(ui: &mut egui::Ui, tint: egui::Color32, label_color: egui::Color32, tag: &str, val: &str) {
+    egui::Frame::NONE
+        .fill(tint)
+        .corner_radius(7.0)
+        .inner_margin(egui::Margin::symmetric(6, 2))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.colored_label(label_color, egui::RichText::new(tag).strong().size(10.0));
+                ui.label(
+                    egui::RichText::new(val)
+                        .monospace()
+                        .strong()
+                        .size(11.0)
+                        .color(egui::Color32::from_rgb(248, 250, 252)),
+                );
+            });
+        });
+}
+
+impl eframe::App for GameLapLinux {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0, 0.0, 0.0, 0.0]
+    }
+
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.last_refresh.elapsed() >= Duration::from_secs(1) {
+            self.sys.refresh_cpu_usage();
+            self.sys.refresh_memory();
+            self.sys.refresh_processes(ProcessesToUpdate::All, true);
+            self.networks.refresh(true);
+
+            self.cpu_pct = self.sys.global_cpu_usage();
+            self.cpu_ghz = self
+                .sys
+                .cpus()
+                .first()
+                .map(|c| c.frequency() as f32 / 1000.0)
+                .unwrap_or(0.0);
+
+            self.ram_tot_gb = self.sys.total_memory() as f64 / (1024.0 * 1024.0 * 1024.0);
+            self.ram_used_gb = self.sys.used_memory() as f64 / (1024.0 * 1024.0 * 1024.0);
+            self.ram_pct = if self.ram_tot_gb > 0.0 {
+                ((self.ram_used_gb / self.ram_tot_gb) * 100.0) as f32
+            } else {
+                0.0
+            };
+
+            let (gp, gt) = query_gpu();
+            self.gpu_pct = gp;
+            self.gpu_temp = gt;
+            let (bs, on_bat) = query_battery();
+            self.bat_str = bs;
+            self.on_battery = on_bat;
+
+            let (rx, tx): (u64, u64) = self
+                .networks
+                .values()
+                .fold((0, 0), |(r, t), d| (r + d.received(), t + d.transmitted()));
+            self.dl_str = format_rate(rx as f64);
+            self.ul_str = format_rate(tx as f64);
+
+            if self.last_ping.elapsed() >= Duration::from_secs(5) {
+                self.ping_ms = measure_ping_ms();
+                self.last_ping = Instant::now();
+            }
+
+            if let Some((title, src)) = query_media() {
+                self.media_source = src.clone();
+                if src == "spotify" {
+                    if self.last_song.as_deref() != Some(&title) {
+                        self.last_song = Some(title.clone());
+                        self.song_start = Instant::now();
+                        self.paused_elapsed = 0.0;
+                    } else if self.paused_elapsed > 0.0 {
+                        self.song_start =
+                            Instant::now() - Duration::from_secs_f64(self.paused_elapsed);
+                        self.paused_elapsed = 0.0;
+                    }
+                    let el = self.song_start.elapsed().as_secs();
+                    self.media_pct = ((el % 210) as f32 / 210.0).min(1.0);
+                    let short: String = title.chars().take(32).collect();
+                    self.media_title = format!("{}  [{}:{:02}]", short, el / 60, el % 60);
+                } else {
+                    self.media_pct = -1.0;
+                    self.media_title = title.chars().take(42).collect();
+                }
+            } else {
+                if self.last_song.is_some() && self.paused_elapsed == 0.0 {
+                    self.paused_elapsed = self.song_start.elapsed().as_secs_f64();
+                }
+                self.media_title.clear();
+            }
+
+            let mut procs: Vec<(String, f64)> = self
+                .sys
+                .processes()
+                .values()
+                .map(|p| (p.name().to_string_lossy().to_string(), p.memory() as f64 / (1024.0 * 1024.0)))
+                .collect();
+            procs.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+            procs.truncate(5);
+            self.top_procs = procs;
+
+            if self.diag_text.is_some() && Instant::now() > self.diag_expires {
+                self.diag_text = None;
+            }
+            self.last_refresh = Instant::now();
+        }
+
+        let health_col = if self.gpu_temp.unwrap_or(0.0) >= 85.0
+            || self.ram_pct >= 90.0
+            || self.cpu_pct >= 95.0
+        {
+            egui::Color32::from_rgb(248, 81, 73)
+        } else if self.gpu_temp.unwrap_or(0.0) >= 75.0 || self.cpu_pct >= 85.0 {
+            egui::Color32::from_rgb(251, 191, 36)
+        } else {
+            egui::Color32::from_rgb(52, 211, 153)
+        };
+        let border = if !self.locked {
+            egui::Color32::from_rgb(56, 189, 248)
+        } else {
+            health_col
+        };
+
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::NONE
+                    .fill(egui::Color32::from_rgba_unmultiplied(12, 18, 30, 238))
+                    .stroke(egui::Stroke::new(1.5, border))
+                    .corner_radius(14.0)
+                    .inner_margin(egui::Margin::symmetric(12, 8)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.colored_label(health_col, "●");
+                    let cpu_val = if self.cpu_ghz > 0.0 {
+                        format!("{:.0}% {:.1}G", self.cpu_pct, self.cpu_ghz)
+                    } else {
+                        format!("{:.0}%", self.cpu_pct)
+                    };
+                    badge(ui, egui::Color32::from_rgba_unmultiplied(56, 189, 248, 30), egui::Color32::from_rgb(56, 189, 248), "CPU", &cpu_val);
+                    badge(ui, egui::Color32::from_rgba_unmultiplied(167, 139, 250, 30), egui::Color32::from_rgb(167, 139, 250), "RAM", &format!("{:.0}%", self.ram_pct));
+                    if let Some(gp) = self.gpu_pct {
+                        let gv = match self.gpu_temp {
+                            Some(t) => format!("{:.0}% {:.0}°", gp, t),
+                            None => format!("{:.0}%", gp),
+                        };
+                        badge(ui, egui::Color32::from_rgba_unmultiplied(52, 211, 153, 30), egui::Color32::from_rgb(52, 211, 153), "GPU", &gv);
+                    }
+                    if !self.bat_str.is_empty() {
+                        badge(ui, egui::Color32::from_rgba_unmultiplied(251, 191, 36, 30), egui::Color32::from_rgb(251, 191, 36), "PWR", &self.bat_str);
+                    }
+                    let net_val = match self.ping_ms {
+                        Some(ms) => format!("{} {}ms", self.dl_str, ms),
+                        None => self.dl_str.clone(),
+                    };
+                    badge(ui, egui::Color32::from_rgba_unmultiplied(148, 163, 184, 26), egui::Color32::from_rgb(148, 163, 184), "NET", &net_val);
+                });
+
+                if !self.media_title.is_empty() {
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        let col = match self.media_source.as_str() {
+                            "spotify" => egui::Color32::from_rgb(29, 185, 84),
+                            "youtube" => egui::Color32::from_rgb(248, 113, 113),
+                            "twitch" => egui::Color32::from_rgb(192, 132, 252),
+                            "netflix" => egui::Color32::from_rgb(248, 113, 113),
+                            _ => egui::Color32::from_rgb(56, 189, 248),
+                        };
+                        ui.colored_label(col, &self.media_title);
+                        if self.media_pct >= 0.0 {
+                            ui.add(egui::ProgressBar::new(self.media_pct).desired_width(72.0));
+                        }
+                    });
+                }
+
+                if let Some((msg, col)) = &self.diag_text {
+                    ui.add_space(3.0);
+                    ui.colored_label(*col, msg);
+                }
+
+                if self.expanded {
+                    ui.separator();
+                    ui.monospace(format!("RAM: {:.1}/{:.1} GB  |  NET: ↓{} ↑{}", self.ram_used_gb, self.ram_tot_gb, self.dl_str, self.ul_str));
+                    for (name, mb) in &self.top_procs {
+                        ui.monospace(format!("  {:<18} {:>5.0} MB", name, mb));
+                    }
+                }
+
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if ui.small_button("Prev").clicked() {
+                        let _ = Command::new("playerctl").arg("previous").spawn();
+                    }
+                    if ui.small_button("Play/Pause").clicked() {
+                        let _ = Command::new("playerctl").arg("play-pause").spawn();
+                    }
+                    if ui.small_button("Next").clicked() {
+                        let _ = Command::new("playerctl").arg("next").spawn();
+                    }
+                    if ui.small_button("Mute").clicked() {
+                        let _ = Command::new("pactl").args(["set-sink-mute", "@DEFAULT_SINK@", "toggle"]).spawn();
+                    }
+                    if ui.small_button("Eval").clicked() {
+                        self.diag_text = Some(run_diagnostics(self.cpu_pct, self.ram_pct, self.gpu_pct, self.gpu_temp, self.on_battery, &self.top_procs));
+                        self.diag_expires = Instant::now() + Duration::from_secs(60);
+                    }
+                    if ui.small_button(if self.expanded { "Compact" } else { "Expand" }).clicked() {
+                        self.expanded = !self.expanded;
+                    }
+                });
+            });
+
+        ctx.request_repaint_after(Duration::from_millis(250));
     }
 }
 
-fn make_chip(class_name: &str, text: &str) -> gtk4::Label {
-    let lbl = gtk4::Label::new(Some(text));
-    lbl.add_css_class("chip");
-    lbl.add_css_class(class_name);
-    lbl
-}
-
-fn make_icon_btn(icon_name: &str, tooltip: &str) -> gtk4::Button {
-    let btn = gtk4::Button::from_icon_name(icon_name);
-    btn.add_css_class("hud-btn");
-    btn.set_tooltip_text(Some(tooltip));
-    btn
-}
-
-fn build_ui(app: &adw::Application) {
-    let provider = gtk4::CssProvider::new();
-    provider.load_from_data(CSS);
-    gtk4::style_context_add_provider_for_display(
-        &gtk4::gdk::Display::default().expect("Could not connect to a display."),
-        &provider,
-        gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
-    );
-
-    let window = adw::ApplicationWindow::builder()
-        .application(app)
-        .title("GameLap Linux")
-        .decorated(false)
-        .resizable(false)
-        .build();
-
-    let card = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
-    card.add_css_class("hud-card");
-
-    let top_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 5);
-    let dot_lbl = gtk4::Label::new(Some("●"));
-    dot_lbl.add_css_class("clock-label");
-    let cpu_lbl = make_chip("chip-cpu", "CPU --%");
-    let ram_lbl = make_chip("chip-ram", "RAM --%");
-    let gpu_lbl = make_chip("chip-gpu", "GPU --");
-    gpu_lbl.set_visible(false);
-    let bat_lbl = make_chip("chip-bat", "BAT --%");
-    bat_lbl.set_visible(false);
-    let net_lbl = make_chip("chip-net", "NET 0K");
-
-    top_row.append(&dot_lbl);
-    top_row.append(&cpu_lbl);
-    top_row.append(&ram_lbl);
-    top_row.append(&gpu_lbl);
-    top_row.append(&bat_lbl);
-    top_row.append(&net_lbl);
-
-    card.append(&top_row);
-
-    // Media bar
-    let media_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-    media_row.add_css_class("media-bar");
-    media_row.set_visible(false);
-
-    let prev_btn = make_icon_btn("media-skip-backward-symbolic", "Previous");
-    prev_btn.connect_clicked(|_| playerctl_cmd("previous"));
-    let play_btn = make_icon_btn("media-playback-start-symbolic", "Play / Pause");
-    play_btn.connect_clicked(|_| playerctl_cmd("play-pause"));
-    let next_btn = make_icon_btn("media-skip-forward-symbolic", "Next");
-    next_btn.connect_clicked(|_| playerctl_cmd("next"));
-
-    let media_prog = gtk4::ProgressBar::new();
-    media_prog.set_valign(gtk4::Align::Center);
-    media_prog.set_size_request(90, 6);
-
-    let media_lbl = gtk4::Label::new(None);
-    media_lbl.add_css_class("media-label");
-    media_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-    media_lbl.set_max_width_chars(45);
-
-    media_row.append(&prev_btn);
-    media_row.append(&play_btn);
-    media_row.append(&next_btn);
-    media_row.append(&media_prog);
-    media_row.append(&media_lbl);
-    card.append(&media_row);
-
-    // Expanded panel
-    let exp_box = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
-    exp_box.set_visible(false);
-    let sep = gtk4::Separator::new(gtk4::Orientation::Horizontal);
-    let ram_detail = gtk4::Label::new(Some("RAM: -- / -- GB"));
-    ram_detail.add_css_class("proc-label");
-    ram_detail.set_halign(gtk4::Align::Start);
-    let proc_lbl = gtk4::Label::new(None);
-    proc_lbl.add_css_class("proc-label");
-    proc_lbl.set_halign(gtk4::Align::Start);
-    exp_box.append(&sep);
-    exp_box.append(&ram_detail);
-    exp_box.append(&proc_lbl);
-    card.append(&exp_box);
-
-    let toolbar_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-    let clock_lbl = gtk4::Label::new(Some("00:00"));
-    clock_lbl.add_css_class("clock-label");
-    toolbar_row.append(&clock_lbl);
-
-    let spacer = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
-    spacer.set_hexpand(true);
-    toolbar_row.append(&spacer);
-
-    let mute_btn = make_icon_btn("audio-volume-muted-symbolic", "Mute Audio");
-    mute_btn.connect_clicked(|_| toggle_mute());
-    toolbar_row.append(&mute_btn);
-
-    let shot_btn = make_icon_btn("camera-photo-symbolic", "Capture Screenshot");
-    shot_btn.connect_clicked(|_| take_screenshot());
-    toolbar_row.append(&shot_btn);
-
-    let expand_btn = make_icon_btn("pan-down-symbolic", "Expand / Collapse");
-    toolbar_row.append(&expand_btn);
-
-    let close_btn = make_icon_btn("window-close-symbolic", "Close");
-    let win_close = window.clone();
-    close_btn.connect_clicked(move |_| win_close.close());
-    toolbar_row.append(&close_btn);
-
-    card.append(&toolbar_row);
-
-    let expanded = Rc::new(RefCell::new(false));
-    let exp_flag = Rc::clone(&expanded);
-    let exp_box_clone = exp_box.clone();
-    expand_btn.connect_clicked(move |btn| {
-        let mut e = exp_flag.borrow_mut();
-        *e = !*e;
-        exp_box_clone.set_visible(*e);
-        btn.set_icon_name(if *e { "pan-up-symbolic" } else { "pan-down-symbolic" });
-    });
-
-    window.set_content(Some(&card));
-    window.present();
-
-    glib::timeout_add_local_once(Duration::from_millis(300), || {
-        let _ = Command::new("wmctrl")
-            .args(["-r", "GameLap Linux", "-b", "add,above,sticky"])
-            .spawn();
-    });
-
-    let ping_ms = Arc::new(Mutex::new(None));
-    let ping_clone = Arc::clone(&ping_ms);
-    std::thread::spawn(move || loop {
-        let ms = Command::new("ping")
-            .args(["-c", "1", "-W", "1", "1.1.1.1"])
-            .output()
-            .ok()
-            .and_then(|out| {
-                if !out.status.success() {
-                    return None;
-                }
-                let s = String::from_utf8_lossy(&out.stdout);
-                s.split("time=")
-                    .nth(1)?
-                    .split_whitespace()
-                    .next()?
-                    .parse::<f32>()
-                    .ok()
-                    .map(|v| v.round() as u32)
-            });
-        if let Ok(mut guard) = ping_clone.lock() {
-            *guard = ms;
-        }
-        std::thread::sleep(Duration::from_secs(3));
-    });
-
-    let sys = Rc::new(RefCell::new(System::new_all()));
-    let networks = Rc::new(RefCell::new(Networks::new_with_refreshed_list()));
-
-    glib::timeout_add_local(Duration::from_secs(1), move || {
-        let mut s = sys.borrow_mut();
-        let mut nets = networks.borrow_mut();
-        s.refresh_cpu_usage();
-        s.refresh_memory();
-        s.refresh_processes(ProcessesToUpdate::All, true);
-        nets.refresh(true);
-
-        let cpu = s.global_cpu_usage();
-        let cpu_txt = match query_cpu_temp() {
-            Some(t) => format!("CPU {cpu:.0}% {t:.0}°C"),
-            None => format!("CPU {cpu:.0}%"),
-        };
-        cpu_lbl.set_text(&cpu_txt);
-
-        let tot_gb = s.total_memory() as f64 / (1024.0 * 1024.0 * 1024.0);
-        let used_gb = s.used_memory() as f64 / (1024.0 * 1024.0 * 1024.0);
-        let ram_pct = if tot_gb > 0.0 { (used_gb / tot_gb) * 100.0 } else { 0.0 };
-        ram_lbl.set_text(&format!("RAM {ram_pct:.0}%"));
-        ram_detail.set_text(&format!("MEMORY: {used_gb:.1} / {tot_gb:.1} GB"));
-
-        let gpu = query_gpu();
-        if gpu.is_empty() {
-            gpu_lbl.set_visible(false);
-        } else {
-            gpu_lbl.set_text(&gpu);
-            gpu_lbl.set_visible(true);
-        }
-
-        if let Some(bat) = query_battery() {
-            bat_lbl.set_text(&format!("BAT {bat}%"));
-            bat_lbl.set_visible(true);
-        } else {
-            bat_lbl.set_visible(false);
-        }
-
-        let mut rx: u64 = 0;
-        let mut tx: u64 = 0;
-        for (_n, d) in nets.iter() {
-            rx += d.received();
-            tx += d.transmitted();
-        }
-        let ping_txt = ping_ms
-            .lock()
-            .ok()
-            .and_then(|g| *g)
-            .map(|ms| format!(" {ms}ms"))
-            .unwrap_or_default();
-        net_lbl.set_text(&format!(
-            "NET ↓{} ↑{}{}",
-            format_net_rate(rx as f64 / 1024.0),
-            format_net_rate(tx as f64 / 1024.0),
-            ping_txt
-        ));
-
-        let secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        clock_lbl.set_text(&format!("{:02}:{:02}", (secs / 3600) % 24, (secs / 60) % 60));
-
-        let (m_str, m_pct) = query_media();
-        if m_str.is_empty() {
-            media_row.set_visible(false);
-        } else {
-            media_lbl.set_text(&m_str);
-            if let Some(p) = m_pct {
-                media_prog.set_fraction(p);
-                media_prog.set_visible(true);
-            } else {
-                media_prog.set_visible(false);
-            }
-            media_row.set_visible(true);
-        }
-
-        let mut procs: Vec<(String, f64)> = s
-            .processes()
-            .values()
-            .map(|p| (p.name().to_string_lossy().to_string(), p.memory() as f64 / (1024.0 * 1024.0)))
-            .collect();
-        procs.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-        procs.truncate(5);
-        let proc_text = procs
-            .iter()
-            .map(|(n, mb)| format!("  {:<24} {:>6.0} MB", n, mb))
-            .collect::<Vec<_>>()
-            .join("\n");
-        proc_lbl.set_text(&proc_text);
-
-        card.remove_css_class("warn");
-        card.remove_css_class("crit");
-        if ram_pct >= 90.0 || cpu >= 95.0 {
-            card.add_css_class("crit");
-        } else if cpu >= 85.0 {
-            card.add_css_class("warn");
-        }
-
-        glib::ControlFlow::Continue
-    });
-}
-
-fn main() -> glib::ExitCode {
-    let app = adw::Application::builder()
-        .application_id("com.gamelap.linux")
-        .build();
-    app.connect_activate(build_ui);
-    app.run()
+fn main() -> eframe::Result<()> {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_transparent(true)
+            .with_decorations(false)
+            .with_always_on_top()
+            .with_inner_size([560.0, 96.0])
+            .with_position([14.0, 14.0]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "GameLap Linux",
+        options,
+        Box::new(|_cc| Ok(Box::new(GameLapLinux::default()))),
+    )
 }
