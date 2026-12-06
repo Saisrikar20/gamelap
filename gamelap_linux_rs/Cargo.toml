@@ -4,5 +4,6 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-eframe = "0.31"
+gtk4 = "0.9"
+libadwaita = "0.7"
 sysinfo = "0.33"
