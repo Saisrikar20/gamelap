@@ -497,6 +497,12 @@ impl eframe::App for GameLapLinux {
 }
 
 fn main() -> eframe::Result<()> {
+    // winit/eframe does not support WindowLevel::AlwaysOnTop on native Wayland;
+    // force X11/XWayland when DISPLAY is available so always-on-top & click-through work.
+    if std::env::var_os("WINIT_UNIX_BACKEND").is_none() && std::env::var_os("DISPLAY").is_some() {
+        std::env::set_var("WINIT_UNIX_BACKEND", "x11");
+    }
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_transparent(true)
