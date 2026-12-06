@@ -1,5 +1,5 @@
 [package]
-name = "gamelap_linux_rs"
+name = "gamelap_rs"
 version = "0.1.0"
 edition = "2021"
 

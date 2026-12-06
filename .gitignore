@@ -1,5 +1,5 @@
 __pycache__/
 *.pyc
 config.json
-gamelap_linux_rs/target/
-gamelap_linux_rs/Cargo.lock
+gamelap_rs/target/
+gamelap_rs/Cargo.lock

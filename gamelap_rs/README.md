@@ -26,8 +26,8 @@ A native Rust port of GameLap for **Linux and Windows**, built with `eframe`/`eg
 
 ## Build and Run
 ```bash
-cd gamelap_linux_rs
+cd gamelap_rs
 cargo build --release
 ```
-- **Linux**: `./target/release/gamelap_linux_rs` (position saved to `~/.config/gamelap/config.json`)
-- **Windows**: `.\target\release\gamelap_linux_rs.exe` (position saved to `%APPDATA%\GameLap\config.json`; requires Visual Studio C++ Build Tools and Smart App Control disabled or a trusted code-signing certificate)
+- **Linux**: `./target/release/gamelap_rs` (position saved to `~/.config/gamelap/config.json`)
+- **Windows**: `.\target\release\gamelap_rs.exe` (position saved to `%APPDATA%\GameLap\config.json`; requires Visual Studio C++ Build Tools and Smart App Control disabled or a trusted code-signing certificate)
