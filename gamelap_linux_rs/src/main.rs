@@ -351,31 +351,59 @@ impl eframe::App for GameLapLinux {
                     .inner_margin(egui::Margin::symmetric(12, 8)),
             )
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.colored_label(health_col, "●");
-                    let cpu_val = if self.cpu_ghz > 0.0 {
-                        format!("{:.0}% {:.1}G", self.cpu_pct, self.cpu_ghz)
-                    } else {
-                        format!("{:.0}%", self.cpu_pct)
-                    };
-                    badge(ui, egui::Color32::from_rgba_unmultiplied(56, 189, 248, 30), egui::Color32::from_rgb(56, 189, 248), "CPU", &cpu_val);
-                    badge(ui, egui::Color32::from_rgba_unmultiplied(167, 139, 250, 30), egui::Color32::from_rgb(167, 139, 250), "RAM", &format!("{:.0}%", self.ram_pct));
-                    if let Some(gp) = self.gpu_pct {
-                        let gv = match self.gpu_temp {
-                            Some(t) => format!("{:.0}% {:.0}°", gp, t),
-                            None => format!("{:.0}%", gp),
+                if self.expanded {
+                    ui.horizontal(|ui| {
+                        ui.colored_label(health_col, egui::RichText::new("●").size(10.0));
+                        ui.vertical(|ui| {
+                            let mut lines = vec![
+                                format!("CPU : {:5.1}%  ({:.1}G)", self.cpu_pct, self.cpu_ghz),
+                                format!("RAM : {:5.1}%  ({:.1}/{:.1} GB)", self.ram_pct, self.ram_used_gb, self.ram_tot_gb),
+                            ];
+                            if let Some(gp) = self.gpu_pct {
+                                let t = self.gpu_temp.map(|v| format!("  {:.0}°C", v)).unwrap_or_default();
+                                lines.push(format!("GPU : {:5.1}%{}", gp, t));
+                            }
+                            if !self.bat_str.is_empty() {
+                                lines.push(self.bat_str.clone());
+                            }
+                            lines.push(format!("NET : ↓{}  ↑{}", self.dl_str, self.ul_str));
+                            lines.push("── Top Processes ──".into());
+                            for (name, mb) in &self.top_procs {
+                                let short: String = name.chars().take(18).collect();
+                                lines.push(format!("  {:<18} {:>5.0} MB", short, mb));
+                            }
+                            for l in lines {
+                                ui.label(egui::RichText::new(l).monospace().strong().size(12.0).color(egui::Color32::from_rgb(248, 250, 252)));
+                            }
+                        });
+                    });
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.colored_label(health_col, egui::RichText::new("●").size(10.0));
+                        let cpu_val = if self.cpu_ghz > 0.0 {
+                            format!("{:.0}% {:.1}G", self.cpu_pct, self.cpu_ghz)
+                        } else {
+                            format!("{:.0}%", self.cpu_pct)
                         };
-                        badge(ui, egui::Color32::from_rgba_unmultiplied(52, 211, 153, 30), egui::Color32::from_rgb(52, 211, 153), "GPU", &gv);
-                    }
-                    if !self.bat_str.is_empty() {
-                        badge(ui, egui::Color32::from_rgba_unmultiplied(251, 191, 36, 30), egui::Color32::from_rgb(251, 191, 36), "PWR", &self.bat_str);
-                    }
-                    let net_val = match self.ping_ms {
-                        Some(ms) => format!("{} {}ms", self.dl_str, ms),
-                        None => self.dl_str.clone(),
-                    };
-                    badge(ui, egui::Color32::from_rgba_unmultiplied(148, 163, 184, 26), egui::Color32::from_rgb(148, 163, 184), "NET", &net_val);
-                });
+                        badge(ui, egui::Color32::from_rgba_unmultiplied(56, 189, 248, 30), egui::Color32::from_rgb(56, 189, 248), "CPU", &cpu_val);
+                        badge(ui, egui::Color32::from_rgba_unmultiplied(167, 139, 250, 30), egui::Color32::from_rgb(167, 139, 250), "RAM", &format!("{:.0}%", self.ram_pct));
+                        if let Some(gp) = self.gpu_pct {
+                            let gv = match self.gpu_temp {
+                                Some(t) => format!("{:.0}% {:.0}°", gp, t),
+                                None => format!("{:.0}%", gp),
+                            };
+                            badge(ui, egui::Color32::from_rgba_unmultiplied(52, 211, 153, 30), egui::Color32::from_rgb(52, 211, 153), "GPU", &gv);
+                        }
+                        if !self.bat_str.is_empty() {
+                            badge(ui, egui::Color32::from_rgba_unmultiplied(251, 191, 36, 30), egui::Color32::from_rgb(251, 191, 36), "PWR", &self.bat_str);
+                        }
+                        let net_val = match self.ping_ms {
+                            Some(ms) => format!("{} {}ms", self.dl_str, ms),
+                            None => self.dl_str.clone(),
+                        };
+                        badge(ui, egui::Color32::from_rgba_unmultiplied(148, 163, 184, 26), egui::Color32::from_rgb(148, 163, 184), "NET", &net_val);
+                    });
+                }
 
                 if !self.media_title.is_empty() {
                     ui.add_space(4.0);
@@ -387,7 +415,7 @@ impl eframe::App for GameLapLinux {
                             "netflix" => egui::Color32::from_rgb(248, 113, 113),
                             _ => egui::Color32::from_rgb(56, 189, 248),
                         };
-                        ui.colored_label(col, &self.media_title);
+                        ui.colored_label(col, egui::RichText::new(&self.media_title).strong().size(11.0));
                         if self.media_pct >= 0.0 {
                             ui.add(egui::ProgressBar::new(self.media_pct).desired_width(72.0));
                         }
@@ -396,15 +424,7 @@ impl eframe::App for GameLapLinux {
 
                 if let Some((msg, col)) = &self.diag_text {
                     ui.add_space(3.0);
-                    ui.colored_label(*col, msg);
-                }
-
-                if self.expanded {
-                    ui.separator();
-                    ui.monospace(format!("RAM: {:.1}/{:.1} GB  |  NET: ↓{} ↑{}", self.ram_used_gb, self.ram_tot_gb, self.dl_str, self.ul_str));
-                    for (name, mb) in &self.top_procs {
-                        ui.monospace(format!("  {:<18} {:>5.0} MB", name, mb));
-                    }
+                    ui.colored_label(*col, egui::RichText::new(msg).size(11.0));
                 }
 
                 ui.add_space(4.0);
