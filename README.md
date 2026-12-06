@@ -4,7 +4,7 @@ GameLap is a lightweight, always-on-top system and media overlay for gaming lapt
 
 The repository includes two implementations:
 - **Windows (`overlay.py`)**: Built with Python and PySide6.
-- **Linux (`gamelap_linux_rs/`)**: A native Rust port using `eframe`/`egui`, `nvml-wrapper`, and `x11rb`. (A matching [MangoHud preset](mangohud/MangoHud.conf) is also included for Vulkan/OpenGL games.)
+- **Linux (`gamelap_linux_rs/`)**: A native Rust port using `eframe`/`egui`, `nvml-wrapper`, and `x11rb`.
 
 ## What It Shows
 - **System Telemetry**: CPU load, clock speed, and temperature; RAM usage; NVIDIA GPU utilization and temperature; battery percentage and AC status; network download speed and latency (`1.1.1.1` ping); and live FPS when RivaTuner Statistics Server (RTSS) is running on Windows.
@@ -39,4 +39,4 @@ pythonw overlay.py
 ```
 
 ## Running on Linux
-See [gamelap_linux_rs/README.md](gamelap_linux_rs/README.md) for Rust build instructions, or run `bash mangohud/install.sh` to install the MangoHud theme preset.
+See [gamelap_linux_rs/README.md](gamelap_linux_rs/README.md) for Rust build instructions.
