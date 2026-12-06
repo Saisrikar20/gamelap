@@ -1,20 +1,16 @@
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+
 use eframe::egui;
 use nvml_wrapper::enum_wrappers::device::TemperatureSensor;
 use nvml_wrapper::Nvml;
-use std::collections::HashMap;
 use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
-use std::process::Command;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 use sysinfo::{Networks, ProcessesToUpdate, System};
-use x11rb::connection::Connection;
-use x11rb::protocol::xproto::{
-    self, ClientMessageData, ClientMessageEvent, ConnectionExt, EventMask,
-};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Hotkey {
+pub enum Hotkey {
     F4,
     F5,
     F6,
@@ -24,6 +20,14 @@ enum Hotkey {
     F10,
     F11,
     F12,
+}
+
+#[derive(Clone)]
+pub struct MediaInfo {
+    pub title: String,
+    pub source: String,
+    pub pos_secs: Option<u64>,
+    pub len_secs: Option<u64>,
 }
 
 #[derive(Clone)]
@@ -80,14 +84,569 @@ struct DiagMessage {
     expires: Instant,
 }
 
-struct SharedState {
+pub struct SharedState {
     snap: MetricsSnapshot,
     hotkeys: Vec<Hotkey>,
-    has_x11_hotkeys: bool,
+    has_global_hotkeys: bool,
     diag: Option<DiagMessage>,
 }
 
-struct GameLapLinux {
+#[cfg(target_os = "linux")]
+mod platform {
+    use super::{Hotkey, MediaInfo, SharedState};
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+    use std::process::Command;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    use sysinfo::System;
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::{
+        self, ClientMessageData, ClientMessageEvent, ConnectionExt, EventMask,
+    };
+
+    pub fn init_env() {
+        if std::env::var_os("DISPLAY").is_some() {
+            std::env::remove_var("WAYLAND_DISPLAY");
+        }
+    }
+
+    pub fn config_path() -> PathBuf {
+        let base = std::env::var("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| {
+                PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/tmp".into())).join(".config")
+            });
+        base.join("gamelap").join("config.json")
+    }
+
+    pub fn query_cpu_temp_c() -> Option<f32> {
+        if let Ok(entries) = std::fs::read_dir("/sys/class/hwmon") {
+            for entry in entries.flatten() {
+                let dir = entry.path();
+                let name = std::fs::read_to_string(dir.join("name"))
+                    .unwrap_or_default()
+                    .trim()
+                    .to_lowercase();
+                if matches!(
+                    name.as_str(),
+                    "k10temp" | "coretemp" | "zenpower" | "x86_pkg_temp" | "acpitz"
+                ) {
+                    if let Ok(raw) = std::fs::read_to_string(dir.join("temp1_input")) {
+                        if let Ok(milli) = raw.trim().parse::<f32>() {
+                            return Some(milli / 1000.0);
+                        }
+                    }
+                }
+            }
+        }
+        std::fs::read_to_string("/sys/class/thermal/thermal_zone0/temp")
+            .ok()
+            .and_then(|s| s.trim().parse::<f32>().ok())
+            .map(|m| m / 1000.0)
+    }
+
+    pub fn query_battery() -> (String, bool) {
+        let cap = std::fs::read_to_string("/sys/class/power_supply/BAT0/capacity")
+            .or_else(|_| std::fs::read_to_string("/sys/class/power_supply/BAT1/capacity"))
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok());
+        let ac = std::fs::read_to_string("/sys/class/power_supply/AC/online")
+            .or_else(|_| std::fs::read_to_string("/sys/class/power_supply/ADP1/online"))
+            .ok()
+            .map(|s| s.trim() == "1")
+            .unwrap_or(true);
+        match cap {
+            Some(pct) => (format!("{} {}%", if ac { "AC" } else { "BAT" }, pct), !ac),
+            None => (String::new(), false),
+        }
+    }
+
+    pub fn query_media(_sys: &System) -> Option<MediaInfo> {
+        let out = Command::new("playerctl")
+            .args([
+                "metadata",
+                "--format",
+                "{{playerName}}|{{artist}} - {{title}}|{{position}}|{{mpris:length}}",
+            ])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let raw = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let mut parts = raw.splitn(4, '|');
+        let player = parts.next()?.trim();
+        let title = parts.next()?.trim().trim_start_matches(" - ").to_string();
+        if title.is_empty() {
+            return None;
+        }
+        let pos_us = parts.next().and_then(|s| s.trim().parse::<u64>().ok());
+        let len_us = parts.next().and_then(|s| s.trim().parse::<u64>().ok());
+
+        let low = format!("{} {}", player, title).to_lowercase();
+        let src = if low.contains("spotify") {
+            "spotify"
+        } else if low.contains("youtube") {
+            "youtube"
+        } else if low.contains("twitch") {
+            "twitch"
+        } else if low.contains("netflix") {
+            "netflix"
+        } else {
+            "other"
+        };
+
+        Some(MediaInfo {
+            title,
+            source: src.to_string(),
+            pos_secs: pos_us.map(|u| u / 1_000_000),
+            len_secs: len_us.map(|u| u / 1_000_000).filter(|&l| l > 0),
+        })
+    }
+
+    pub fn media_prev() {
+        let _ = Command::new("playerctl").arg("previous").spawn();
+    }
+    pub fn media_play_pause() {
+        let _ = Command::new("playerctl").arg("play-pause").spawn();
+    }
+    pub fn media_next() {
+        let _ = Command::new("playerctl").arg("next").spawn();
+    }
+
+    pub fn toggle_mute() {
+        if Command::new("pactl")
+            .args(["set-sink-mute", "@DEFAULT_SINK@", "toggle"])
+            .spawn()
+            .is_err()
+        {
+            let _ = Command::new("amixer").args(["set", "Master", "toggle"]).spawn();
+        }
+    }
+
+    pub fn take_screenshot() -> Option<String> {
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
+        let dir = PathBuf::from(home).join("Pictures").join("GameLap");
+        let _ = std::fs::create_dir_all(&dir);
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let fname = format!("screenshot_{}.png", ts);
+        let path = dir.join(&fname);
+        let p_str = path.to_string_lossy().to_string();
+
+        let cmds: &[(&str, &[&str])] = &[
+            ("grim", &[&p_str]),
+            ("gnome-screenshot", &["-f", &p_str]),
+            ("xfce4-screenshooter", &["-f", "-s", &p_str]),
+            ("scrot", &[&p_str]),
+            ("import", &["-window", "root", &p_str]),
+        ];
+        for (bin, args) in cmds {
+            if Command::new(bin).args(*args).spawn().is_ok() {
+                return Some(fname);
+            }
+        }
+        None
+    }
+
+    pub fn spawn_hotkey_worker(shared: Arc<Mutex<SharedState>>) {
+        let Ok((conn, _)) = x11rb::connect(None) else {
+            return;
+        };
+        if let Ok(mut st) = shared.lock() {
+            st.has_global_hotkeys = true;
+        }
+        std::thread::spawn(move || {
+            let setup = conn.setup();
+            let min_kc = setup.min_keycode;
+            let max_kc = setup.max_keycode;
+            let Ok(cookie) = xproto::get_keyboard_mapping(&conn, min_kc, max_kc - min_kc + 1) else {
+                return;
+            };
+            let Ok(mapping) = cookie.reply() else {
+                return;
+            };
+            let per = mapping.keysyms_per_keycode as usize;
+            if per == 0 {
+                return;
+            }
+            let mut sym_to_kcs: HashMap<u32, Vec<u8>> = HashMap::new();
+            for kc in min_kc..=max_kc {
+                let idx = (kc - min_kc) as usize * per;
+                if let Some(&sym) = mapping.keysyms.get(idx) {
+                    if sym != 0 {
+                        sym_to_kcs.entry(sym).or_default().push(kc);
+                    }
+                }
+            }
+            let is_down = |keys: &[u8; 32], sym: u32| -> bool {
+                sym_to_kcs.get(&sym).map_or(false, |kcs| {
+                    kcs.iter().any(|&kc| {
+                        let b = (kc / 8) as usize;
+                        let bit = kc % 8;
+                        b < 32 && (keys[b] & (1 << bit)) != 0
+                    })
+                })
+            };
+            let targets = [
+                (0xffc1_u32, Hotkey::F4),
+                (0xffc2_u32, Hotkey::F5),
+                (0xffc3_u32, Hotkey::F6),
+                (0xffc4_u32, Hotkey::F7),
+                (0xffc5_u32, Hotkey::F8),
+                (0xffc6_u32, Hotkey::F9),
+                (0xffc7_u32, Hotkey::F10),
+                (0xffc8_u32, Hotkey::F11),
+                (0xffc9_u32, Hotkey::F12),
+            ];
+            let mut prev = [false; 9];
+            loop {
+                if let Ok(c) = xproto::query_keymap(&conn) {
+                    if let Ok(reply) = c.reply() {
+                        let ctrl = is_down(&reply.keys, 0xffe3) || is_down(&reply.keys, 0xffe4);
+                        let mut fired = Vec::new();
+                        for (i, &(sym, hk)) in targets.iter().enumerate() {
+                            let down = ctrl && is_down(&reply.keys, sym);
+                            if down && !prev[i] {
+                                fired.push(hk);
+                            }
+                            prev[i] = down;
+                        }
+                        if !fired.is_empty() {
+                            if let Ok(mut st) = shared.lock() {
+                                st.hotkeys.extend(fired);
+                            }
+                        }
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+    }
+
+    pub fn apply_always_on_top() {
+        let Ok((conn, screen_num)) = x11rb::connect(None) else {
+            return;
+        };
+        let root = conn.setup().roots[screen_num].root;
+        let Ok(wm_name_atom) = conn.intern_atom(false, b"WM_NAME").and_then(|c| c.reply()) else {
+            return;
+        };
+        let Ok(net_wm_name_atom) = conn.intern_atom(false, b"_NET_WM_NAME").and_then(|c| c.reply()) else {
+            return;
+        };
+        let Ok(net_wm_state) = conn.intern_atom(false, b"_NET_WM_STATE").and_then(|c| c.reply()) else {
+            return;
+        };
+        let Ok(state_above) = conn.intern_atom(false, b"_NET_WM_STATE_ABOVE").and_then(|c| c.reply()) else {
+            return;
+        };
+        let Ok(state_sticky) = conn.intern_atom(false, b"_NET_WM_STATE_STICKY").and_then(|c| c.reply()) else {
+            return;
+        };
+        let Ok(tree) = xproto::query_tree(&conn, root).and_then(|c| c.reply()) else {
+            return;
+        };
+        for win in tree.children {
+            let mut matched = false;
+            for atom in [net_wm_name_atom.atom, wm_name_atom.atom] {
+                if let Ok(prop) = xproto::get_property(&conn, false, win, atom, 0u32, 0, 64).and_then(|c| c.reply()) {
+                    if String::from_utf8_lossy(&prop.value).contains("GameLap") {
+                        matched = true;
+                        break;
+                    }
+                }
+            }
+            if matched {
+                let ev = ClientMessageEvent {
+                    response_type: xproto::CLIENT_MESSAGE_EVENT,
+                    format: 32,
+                    sequence: 0,
+                    window: win,
+                    type_: net_wm_state.atom,
+                    data: ClientMessageData::from([
+                        1u32,
+                        state_above.atom,
+                        state_sticky.atom,
+                        1u32,
+                        0u32,
+                    ]),
+                };
+                let _ = xproto::send_event(
+                    &conn,
+                    false,
+                    root,
+                    EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
+                    ev,
+                );
+                let _ = conn.flush();
+                break;
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod platform {
+    use super::{Hotkey, MediaInfo, SharedState};
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use std::path::PathBuf;
+    use std::process::Command;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    use sysinfo::System;
+    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
+    use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        keybd_event, GetAsyncKeyState, KEYEVENTF_KEYUP, VK_CONTROL, VK_F10, VK_F11, VK_F12,
+        VK_F4, VK_F5, VK_F6, VK_F7, VK_F8, VK_F9, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE,
+        VK_MEDIA_PREV_TRACK, VK_VOLUME_MUTE,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
+        IsWindowVisible,
+    };
+
+    pub fn init_env() {}
+
+    pub fn config_path() -> PathBuf {
+        let base = std::env::var("APPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from("."));
+        base.join("GameLap").join("config.json")
+    }
+
+    pub fn query_cpu_temp_c() -> Option<f32> {
+        None
+    }
+
+    pub fn query_battery() -> (String, bool) {
+        let mut power = SYSTEM_POWER_STATUS {
+            ACLineStatus: 0,
+            BatteryFlag: 0,
+            BatteryLifePercent: 255,
+            SystemStatusFlag: 0,
+            BatteryLifeTime: 0,
+            BatteryFullLifeTime: 0,
+        };
+        unsafe {
+            if GetSystemPowerStatus(&mut power) != 0 && power.BatteryLifePercent <= 100 {
+                let ac = power.ACLineStatus == 1;
+                return (
+                    format!("{} {}%", if ac { "AC" } else { "BAT" }, power.BatteryLifePercent),
+                    !ac,
+                );
+            }
+        }
+        (String::new(), false)
+    }
+
+    fn find_window_for_pids(pids: &[u32], ignore_exact: &[&str], media_filter: bool) -> Option<String> {
+        if pids.is_empty() {
+            return None;
+        }
+        struct Search<'a> {
+            pids: &'a [u32],
+            ignore_exact: &'a [&'a str],
+            media_filter: bool,
+            found: Option<String>,
+        }
+        unsafe extern "system" fn cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+            if IsWindowVisible(hwnd) == 0 {
+                return 1;
+            }
+            let s = &mut *(lparam as *mut Search);
+            let mut pid: u32 = 0;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            if !s.pids.contains(&pid) {
+                return 1;
+            }
+            let len = GetWindowTextLengthW(hwnd);
+            if len <= 0 {
+                return 1;
+            }
+            let mut buf = vec![0u16; (len + 1) as usize];
+            GetWindowTextW(hwnd, buf.as_mut_ptr(), len + 1);
+            let title = OsString::from_wide(&buf[..len as usize])
+                .to_string_lossy()
+                .trim()
+                .to_string();
+            if title.is_empty() || s.ignore_exact.contains(&title.as_str()) {
+                return 1;
+            }
+            if s.media_filter {
+                let low = title.to_lowercase();
+                let keys = [
+                    "youtube", "twitch", "netflix", "prime video", "hotstar",
+                    "crunchyroll", "vimeo", "soundcloud", "spotify", "▶",
+                    "watch ", "episode", "live",
+                ];
+                if !keys.iter().any(|k| low.contains(k)) {
+                    return 1;
+                }
+            }
+            s.found = Some(title);
+            0
+        }
+        let mut search = Search {
+            pids,
+            ignore_exact,
+            media_filter,
+            found: None,
+        };
+        unsafe {
+            EnumWindows(Some(cb), &mut search as *mut Search as LPARAM);
+        }
+        search.found
+    }
+
+    pub fn query_media(sys: &System) -> Option<MediaInfo> {
+        let spotify_pids: Vec<u32> = sys
+            .processes()
+            .iter()
+            .filter(|(_, p)| p.name().to_string_lossy().eq_ignore_ascii_case("spotify.exe"))
+            .map(|(pid, _)| pid.as_u32())
+            .collect();
+        if let Some(title) = find_window_for_pids(
+            &spotify_pids,
+            &["Spotify", "Spotify Free", "Spotify Premium"],
+            false,
+        ) {
+            return Some(MediaInfo {
+                title,
+                source: "spotify".into(),
+                pos_secs: None,
+                len_secs: None,
+            });
+        }
+
+        let browsers = ["chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe"];
+        let browser_pids: Vec<u32> = sys
+            .processes()
+            .iter()
+            .filter(|(_, p)| {
+                let n = p.name().to_string_lossy().to_lowercase();
+                browsers.iter().any(|b| *b == n)
+            })
+            .map(|(pid, _)| pid.as_u32())
+            .collect();
+        if let Some(mut title) = find_window_for_pids(&browser_pids, &[], true) {
+            let low = title.to_lowercase();
+            let src = if low.contains("youtube") {
+                "youtube"
+            } else if low.contains("twitch") {
+                "twitch"
+            } else if low.contains("netflix") {
+                "netflix"
+            } else {
+                "other"
+            };
+            for suffix in [" - Google Chrome", " - Microsoft Edge", " - Mozilla Firefox", " - Brave", " - Opera"] {
+                if let Some(stripped) = title.strip_suffix(suffix) {
+                    title = stripped.to_string();
+                }
+            }
+            return Some(MediaInfo {
+                title,
+                source: src.into(),
+                pos_secs: None,
+                len_secs: None,
+            });
+        }
+        None
+    }
+
+    fn send_vk(vk: u16) {
+        unsafe {
+            keybd_event(vk as u8, 0, 0, 0);
+            keybd_event(vk as u8, 0, KEYEVENTF_KEYUP, 0);
+        }
+    }
+
+    pub fn media_prev() {
+        send_vk(VK_MEDIA_PREV_TRACK);
+    }
+    pub fn media_play_pause() {
+        send_vk(VK_MEDIA_PLAY_PAUSE);
+    }
+    pub fn media_next() {
+        send_vk(VK_MEDIA_NEXT_TRACK);
+    }
+    pub fn toggle_mute() {
+        send_vk(VK_VOLUME_MUTE);
+    }
+
+    pub fn take_screenshot() -> Option<String> {
+        let user_profile = std::env::var("USERPROFILE").ok()?;
+        let dir = PathBuf::from(user_profile).join("Pictures").join("GameLap");
+        let _ = std::fs::create_dir_all(&dir);
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let fname = format!("screenshot_{}.png", ts);
+        let path = dir.join(&fname);
+        let ps = format!(
+            "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $b=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $bmp=New-Object System.Drawing.Bitmap($b.Width,$b.Height); $g=[System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($b.Location,[System.Drawing.Point]::Empty,$b.Size); $bmp.Save('{}')",
+            path.to_string_lossy().replace('\'', "''")
+        );
+        if Command::new("powershell")
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
+            .spawn()
+            .is_ok()
+        {
+            return Some(fname);
+        }
+        None
+    }
+
+    pub fn spawn_hotkey_worker(shared: Arc<Mutex<SharedState>>) {
+        if let Ok(mut st) = shared.lock() {
+            st.has_global_hotkeys = true;
+        }
+        std::thread::spawn(move || {
+            let targets = [
+                (VK_F4, Hotkey::F4),
+                (VK_F5, Hotkey::F5),
+                (VK_F6, Hotkey::F6),
+                (VK_F7, Hotkey::F7),
+                (VK_F8, Hotkey::F8),
+                (VK_F9, Hotkey::F9),
+                (VK_F10, Hotkey::F10),
+                (VK_F11, Hotkey::F11),
+                (VK_F12, Hotkey::F12),
+            ];
+            let mut prev = [false; 9];
+            loop {
+                unsafe {
+                    let ctrl = (GetAsyncKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0;
+                    let mut fired = Vec::new();
+                    for (i, &(vk, hk)) in targets.iter().enumerate() {
+                        let down = ctrl && ((GetAsyncKeyState(vk as i32) as u16 & 0x8000) != 0);
+                        if down && !prev[i] {
+                            fired.push(hk);
+                        }
+                        prev[i] = down;
+                    }
+                    if !fired.is_empty() {
+                        if let Ok(mut st) = shared.lock() {
+                            st.hotkeys.extend(fired);
+                        }
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+    }
+
+    pub fn apply_always_on_top() {}
+}
+
+struct GameLapApp {
     shared: Arc<Mutex<SharedState>>,
     expanded: bool,
     locked: bool,
@@ -101,9 +660,9 @@ struct GameLapLinux {
     was_dragging: bool,
 }
 
-impl GameLapLinux {
+impl GameLapApp {
     fn new(shared: Arc<Mutex<SharedState>>) -> Self {
-        let locked_default = shared.lock().map(|s| s.has_x11_hotkeys).unwrap_or(false);
+        let locked_default = shared.lock().map(|s| s.has_global_hotkeys).unwrap_or(false);
         Self {
             shared,
             expanded: false,
@@ -120,17 +679,8 @@ impl GameLapLinux {
     }
 }
 
-fn config_path() -> PathBuf {
-    let base = std::env::var("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| {
-            PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/tmp".into())).join(".config")
-        });
-    base.join("gamelap").join("config.json")
-}
-
 fn load_position() -> (f32, f32) {
-    if let Ok(txt) = std::fs::read_to_string(config_path()) {
+    if let Ok(txt) = std::fs::read_to_string(platform::config_path()) {
         let nums: Vec<f32> = txt
             .split(|c: char| !c.is_ascii_digit() && c != '-' && c != '.')
             .filter(|s| !s.is_empty())
@@ -144,7 +694,7 @@ fn load_position() -> (f32, f32) {
 }
 
 fn save_position(x: f32, y: f32) {
-    let p = config_path();
+    let p = platform::config_path();
     if let Some(dir) = p.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
@@ -167,32 +717,6 @@ fn measure_ping_ms() -> Option<u128> {
     Some(t0.elapsed().as_millis())
 }
 
-fn query_cpu_temp_c() -> Option<f32> {
-    if let Ok(entries) = std::fs::read_dir("/sys/class/hwmon") {
-        for entry in entries.flatten() {
-            let dir = entry.path();
-            let name = std::fs::read_to_string(dir.join("name"))
-                .unwrap_or_default()
-                .trim()
-                .to_lowercase();
-            if matches!(
-                name.as_str(),
-                "k10temp" | "coretemp" | "zenpower" | "x86_pkg_temp" | "acpitz"
-            ) {
-                if let Ok(raw) = std::fs::read_to_string(dir.join("temp1_input")) {
-                    if let Ok(milli) = raw.trim().parse::<f32>() {
-                        return Some(milli / 1000.0);
-                    }
-                }
-            }
-        }
-    }
-    std::fs::read_to_string("/sys/class/thermal/thermal_zone0/temp")
-        .ok()
-        .and_then(|s| s.trim().parse::<f32>().ok())
-        .map(|m| m / 1000.0)
-}
-
 fn query_gpu(nvml: Option<&Nvml>) -> (Option<f32>, Option<f32>) {
     if let Some(n) = nvml {
         if let Ok(dev) = n.device_by_index(0) {
@@ -203,113 +727,15 @@ fn query_gpu(nvml: Option<&Nvml>) -> (Option<f32>, Option<f32>) {
             }
         }
     }
-    let busy = std::fs::read_to_string("/sys/class/drm/card0/device/gpu_busy_percent")
-        .ok()
-        .and_then(|s| s.trim().parse::<f32>().ok());
-    (busy, None)
-}
-
-fn query_battery() -> (String, bool) {
-    let cap = std::fs::read_to_string("/sys/class/power_supply/BAT0/capacity")
-        .or_else(|_| std::fs::read_to_string("/sys/class/power_supply/BAT1/capacity"))
-        .ok()
-        .and_then(|s| s.trim().parse::<u32>().ok());
-    let ac = std::fs::read_to_string("/sys/class/power_supply/AC/online")
-        .or_else(|_| std::fs::read_to_string("/sys/class/power_supply/ADP1/online"))
-        .ok()
-        .map(|s| s.trim() == "1")
-        .unwrap_or(true);
-    match cap {
-        Some(pct) => (format!("{} {}%", if ac { "AC" } else { "BAT" }, pct), !ac),
-        None => (String::new(), false),
-    }
-}
-
-struct MediaInfo {
-    title: String,
-    source: String,
-    pos_secs: Option<u64>,
-    len_secs: Option<u64>,
-}
-
-fn query_media() -> Option<MediaInfo> {
-    let out = Command::new("playerctl")
-        .args([
-            "metadata",
-            "--format",
-            "{{playerName}}|{{artist}} - {{title}}|{{position}}|{{mpris:length}}",
-        ])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let raw = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    let mut parts = raw.splitn(4, '|');
-    let player = parts.next()?.trim();
-    let title = parts.next()?.trim().trim_start_matches(" - ").to_string();
-    if title.is_empty() {
-        return None;
-    }
-    let pos_us = parts.next().and_then(|s| s.trim().parse::<u64>().ok());
-    let len_us = parts.next().and_then(|s| s.trim().parse::<u64>().ok());
-
-    let low = format!("{} {}", player, title).to_lowercase();
-    let src = if low.contains("spotify") {
-        "spotify"
-    } else if low.contains("youtube") {
-        "youtube"
-    } else if low.contains("twitch") {
-        "twitch"
-    } else if low.contains("netflix") {
-        "netflix"
-    } else {
-        "other"
-    };
-
-    Some(MediaInfo {
-        title,
-        source: src.to_string(),
-        pos_secs: pos_us.map(|u| u / 1_000_000),
-        len_secs: len_us.map(|u| u / 1_000_000).filter(|&l| l > 0),
-    })
-}
-
-fn take_screenshot() -> Option<String> {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
-    let dir = PathBuf::from(home).join("Pictures").join("GameLap");
-    let _ = std::fs::create_dir_all(&dir);
-    let ts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let fname = format!("screenshot_{}.png", ts);
-    let path = dir.join(&fname);
-    let p_str = path.to_string_lossy().to_string();
-
-    let cmds: &[(&str, &[&str])] = &[
-        ("grim", &[&p_str]),
-        ("gnome-screenshot", &["-f", &p_str]),
-        ("xfce4-screenshooter", &["-f", "-s", &p_str]),
-        ("scrot", &[&p_str]),
-        ("import", &["-window", "root", &p_str]),
-    ];
-    for (bin, args) in cmds {
-        if Command::new(bin).args(*args).spawn().is_ok() {
-            return Some(fname);
-        }
-    }
-    None
-}
-
-fn toggle_mute() {
-    if Command::new("pactl")
-        .args(["set-sink-mute", "@DEFAULT_SINK@", "toggle"])
-        .spawn()
-        .is_err()
+    #[cfg(target_os = "linux")]
     {
-        let _ = Command::new("amixer").args(["set", "Master", "toggle"]).spawn();
+        let busy = std::fs::read_to_string("/sys/class/drm/card0/device/gpu_busy_percent")
+            .ok()
+            .and_then(|s| s.trim().parse::<f32>().ok());
+        return (busy, None);
     }
+    #[cfg(not(target_os = "linux"))]
+    (None, None)
 }
 
 fn build_diagnostics(snap: &MetricsSnapshot) -> DiagMessage {
@@ -412,7 +838,7 @@ fn spawn_metrics_worker(shared: Arc<Mutex<SharedState>>) {
                 .unwrap_or(0.0);
 
             if last_cpu_temp.elapsed() >= Duration::from_secs(3) {
-                cpu_temp = query_cpu_temp_c();
+                cpu_temp = platform::query_cpu_temp_c();
                 last_cpu_temp = Instant::now();
             }
 
@@ -425,7 +851,7 @@ fn spawn_metrics_worker(shared: Arc<Mutex<SharedState>>) {
             };
 
             let (gpu_pct, gpu_temp) = query_gpu(nvml.as_ref());
-            let (bat_str, on_battery) = query_battery();
+            let (bat_str, on_battery) = platform::query_battery();
 
             let (rx, tx): (u64, u64) = networks
                 .values()
@@ -442,7 +868,7 @@ fn spawn_metrics_worker(shared: Arc<Mutex<SharedState>>) {
             let mut media_source = "other".to_string();
             let mut media_pct = -1.0_f32;
 
-            if let Some(m) = query_media() {
+            if let Some(m) = platform::query_media(&sys) {
                 media_source = m.source.clone();
                 if let (Some(pos), Some(len)) = (m.pos_secs, m.len_secs) {
                     media_pct = (pos as f32 / len as f32).clamp(0.0, 1.0);
@@ -511,148 +937,6 @@ fn spawn_metrics_worker(shared: Arc<Mutex<SharedState>>) {
             std::thread::sleep(Duration::from_secs(1));
         }
     });
-}
-
-fn spawn_x11_hotkey_worker(shared: Arc<Mutex<SharedState>>) {
-    let Ok((conn, _)) = x11rb::connect(None) else {
-        return;
-    };
-    if let Ok(mut st) = shared.lock() {
-        st.has_x11_hotkeys = true;
-    }
-
-    std::thread::spawn(move || {
-        let setup = conn.setup();
-        let min_kc = setup.min_keycode;
-        let max_kc = setup.max_keycode;
-        let Ok(cookie) = xproto::get_keyboard_mapping(&conn, min_kc, max_kc - min_kc + 1) else {
-            return;
-        };
-        let Ok(mapping) = cookie.reply() else {
-            return;
-        };
-        let per = mapping.keysyms_per_keycode as usize;
-        if per == 0 {
-            return;
-        }
-
-        let mut sym_to_kcs: HashMap<u32, Vec<u8>> = HashMap::new();
-        for kc in min_kc..=max_kc {
-            let idx = (kc - min_kc) as usize * per;
-            if let Some(&sym) = mapping.keysyms.get(idx) {
-                if sym != 0 {
-                    sym_to_kcs.entry(sym).or_default().push(kc);
-                }
-            }
-        }
-
-        let is_down = |keys: &[u8; 32], sym: u32| -> bool {
-            sym_to_kcs.get(&sym).map_or(false, |kcs| {
-                kcs.iter().any(|&kc| {
-                    let b = (kc / 8) as usize;
-                    let bit = kc % 8;
-                    b < 32 && (keys[b] & (1 << bit)) != 0
-                })
-            })
-        };
-
-        let targets = [
-            (0xffc1_u32, Hotkey::F4),
-            (0xffc2_u32, Hotkey::F5),
-            (0xffc3_u32, Hotkey::F6),
-            (0xffc4_u32, Hotkey::F7),
-            (0xffc5_u32, Hotkey::F8),
-            (0xffc6_u32, Hotkey::F9),
-            (0xffc7_u32, Hotkey::F10),
-            (0xffc8_u32, Hotkey::F11),
-            (0xffc9_u32, Hotkey::F12),
-        ];
-        let mut prev = [false; 9];
-
-        loop {
-            if let Ok(c) = xproto::query_keymap(&conn) {
-                if let Ok(reply) = c.reply() {
-                    let ctrl = is_down(&reply.keys, 0xffe3) || is_down(&reply.keys, 0xffe4);
-                    let mut fired = Vec::new();
-                    for (i, &(sym, hk)) in targets.iter().enumerate() {
-                        let down = ctrl && is_down(&reply.keys, sym);
-                        if down && !prev[i] {
-                            fired.push(hk);
-                        }
-                        prev[i] = down;
-                    }
-                    if !fired.is_empty() {
-                        if let Ok(mut st) = shared.lock() {
-                            st.hotkeys.extend(fired);
-                        }
-                    }
-                }
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-    });
-}
-
-fn apply_x11_always_on_top() {
-    let Ok((conn, screen_num)) = x11rb::connect(None) else {
-        return;
-    };
-    let root = conn.setup().roots[screen_num].root;
-    let Ok(wm_name_atom) = conn.intern_atom(false, b"WM_NAME").and_then(|c| c.reply()) else {
-        return;
-    };
-    let Ok(net_wm_name_atom) = conn.intern_atom(false, b"_NET_WM_NAME").and_then(|c| c.reply()) else {
-        return;
-    };
-    let Ok(net_wm_state) = conn.intern_atom(false, b"_NET_WM_STATE").and_then(|c| c.reply()) else {
-        return;
-    };
-    let Ok(state_above) = conn.intern_atom(false, b"_NET_WM_STATE_ABOVE").and_then(|c| c.reply()) else {
-        return;
-    };
-    let Ok(state_sticky) = conn.intern_atom(false, b"_NET_WM_STATE_STICKY").and_then(|c| c.reply()) else {
-        return;
-    };
-
-    let Ok(tree) = xproto::query_tree(&conn, root).and_then(|c| c.reply()) else {
-        return;
-    };
-    for win in tree.children {
-        let mut matched = false;
-        for atom in [net_wm_name_atom.atom, wm_name_atom.atom] {
-            if let Ok(prop) = xproto::get_property(&conn, false, win, atom, 0u32, 0, 64).and_then(|c| c.reply()) {
-                if String::from_utf8_lossy(&prop.value).contains("GameLap Linux") {
-                    matched = true;
-                    break;
-                }
-            }
-        }
-        if matched {
-            let ev = ClientMessageEvent {
-                response_type: xproto::CLIENT_MESSAGE_EVENT,
-                format: 32,
-                sequence: 0,
-                window: win,
-                type_: net_wm_state.atom,
-                data: ClientMessageData::from([
-                    1u32,
-                    state_above.atom,
-                    state_sticky.atom,
-                    1u32,
-                    0u32,
-                ]),
-            };
-            let _ = xproto::send_event(
-                &conn,
-                false,
-                root,
-                EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
-                ev,
-            );
-            let _ = conn.flush();
-            break;
-        }
-    }
 }
 
 fn draw_media_logo(ui: &mut egui::Ui, source: &str) {
@@ -851,7 +1135,7 @@ fn draw_media_progress(ui: &mut egui::Ui, pct: f32) {
     p.rect_filled(fill_rect, 2.0, egui::Color32::from_rgb(29, 185, 84));
 }
 
-impl eframe::App for GameLapLinux {
+impl eframe::App for GameLapApp {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         [0.0, 0.0, 0.0, 0.0]
     }
@@ -861,7 +1145,7 @@ impl eframe::App for GameLapLinux {
         if self.frame_count == 3 {
             if !self.ewmh_applied {
                 self.ewmh_applied = true;
-                apply_x11_always_on_top();
+                platform::apply_always_on_top();
             }
             if self.locked && !self.passthrough_applied_once {
                 self.passthrough_applied_once = true;
@@ -878,7 +1162,7 @@ impl eframe::App for GameLapLinux {
         for hk in hotkeys {
             match hk {
                 Hotkey::F4 => {
-                    if let Some(fname) = take_screenshot() {
+                    if let Some(fname) = platform::take_screenshot() {
                         if let Ok(mut st) = self.shared.lock() {
                             st.diag = Some(DiagMessage {
                                 lead: "Screenshot saved".into(),
@@ -890,16 +1174,10 @@ impl eframe::App for GameLapLinux {
                         }
                     }
                 }
-                Hotkey::F5 => toggle_mute(),
-                Hotkey::F6 => {
-                    let _ = Command::new("playerctl").arg("previous").spawn();
-                }
-                Hotkey::F7 => {
-                    let _ = Command::new("playerctl").arg("next").spawn();
-                }
-                Hotkey::F8 => {
-                    let _ = Command::new("playerctl").arg("play-pause").spawn();
-                }
+                Hotkey::F5 => platform::toggle_mute(),
+                Hotkey::F6 => platform::media_prev(),
+                Hotkey::F7 => platform::media_next(),
+                Hotkey::F8 => platform::media_play_pause(),
                 Hotkey::F9 => {
                     self.visible = !self.visible;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(self.visible));
@@ -1070,19 +1348,19 @@ impl eframe::App for GameLapLinux {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 4.0;
                                 if icon_button(ui, "prev", "Previous Track (Ctrl+F6)", egui::Color32::from_rgb(226, 232, 240), &mut hovered_interactive) {
-                                    let _ = Command::new("playerctl").arg("previous").spawn();
+                                    platform::media_prev();
                                 }
                                 if icon_button(ui, "play", "Play / Pause (Ctrl+F8)", egui::Color32::from_rgb(29, 185, 84), &mut hovered_interactive) {
-                                    let _ = Command::new("playerctl").arg("play-pause").spawn();
+                                    platform::media_play_pause();
                                 }
                                 if icon_button(ui, "next", "Next Track (Ctrl+F7)", egui::Color32::from_rgb(226, 232, 240), &mut hovered_interactive) {
-                                    let _ = Command::new("playerctl").arg("next").spawn();
+                                    platform::media_next();
                                 }
                                 if icon_button(ui, "mute", "Mute Volume (Ctrl+F5)", egui::Color32::from_rgb(248, 113, 113), &mut hovered_interactive) {
-                                    toggle_mute();
+                                    platform::toggle_mute();
                                 }
                                 if icon_button(ui, "cap", "Screenshot (Ctrl+F4)", egui::Color32::from_rgb(56, 189, 248), &mut hovered_interactive) {
-                                    if let Some(fname) = take_screenshot() {
+                                    if let Some(fname) = platform::take_screenshot() {
                                         if let Ok(mut st) = self.shared.lock() {
                                             st.diag = Some(DiagMessage {
                                                 lead: "Screenshot saved".into(),
@@ -1112,7 +1390,6 @@ impl eframe::App for GameLapLinux {
                     });
             });
 
-        // Drag only when pointer moves while pressed on non-interactive parts of the pill
         let pointer_down = ctx.input(|i| i.pointer.primary_down());
         let pointer_moved = ctx.input(|i| i.pointer.delta().length() > 0.5);
         if !self.locked && !hovered_interactive && pointer_down && pointer_moved {
@@ -1129,7 +1406,6 @@ impl eframe::App for GameLapLinux {
             }
         }
 
-        // Auto-fit window tightly around the pill
         let desired = resp.response.rect.size() + egui::vec2(3.0, 3.0);
         if (desired - self.last_win_size).length() > 1.5 {
             self.last_win_size = desired;
@@ -1141,22 +1417,18 @@ impl eframe::App for GameLapLinux {
 }
 
 fn main() -> eframe::Result<()> {
-    // Force X11/XWayland when DISPLAY is available so AlwaysOnTop, MousePassthrough,
-    // EWMH _NET_WM_STATE_ABOVE, and X11 global Ctrl+F4..F12 hotkeys all work.
-    if std::env::var_os("DISPLAY").is_some() {
-        std::env::remove_var("WAYLAND_DISPLAY");
-    }
+    platform::init_env();
 
     let (init_x, init_y) = load_position();
     let shared = Arc::new(Mutex::new(SharedState {
         snap: MetricsSnapshot::default(),
         hotkeys: Vec::new(),
-        has_x11_hotkeys: false,
+        has_global_hotkeys: false,
         diag: None,
     }));
 
     spawn_metrics_worker(Arc::clone(&shared));
-    spawn_x11_hotkey_worker(Arc::clone(&shared));
+    platform::spawn_hotkey_worker(Arc::clone(&shared));
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -1168,13 +1440,13 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
     eframe::run_native(
-        "GameLap Linux",
+        "GameLap",
         options,
         Box::new(move |cc| {
             cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
                 egui::WindowLevel::AlwaysOnTop,
             ));
-            Ok(Box::new(GameLapLinux::new(shared)))
+            Ok(Box::new(GameLapApp::new(shared)))
         }),
     )
 }

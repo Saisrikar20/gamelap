@@ -1,14 +1,14 @@
-# GameLap (Linux Rust Port)
+# GameLap (Cross-Platform Rust Port)
 
-A native Rust port of GameLap for Linux desktops, built with `eframe`/`egui`, `sysinfo`, `nvml-wrapper`, and `x11rb`.
+A native Rust port of GameLap for **Linux and Windows**, built with `eframe`/`egui`, `sysinfo`, `nvml-wrapper`, and platform-native backends (`x11rb` on Linux, `windows-sys` on Windows).
 
 ## Architecture Notes
-- **X11 / XWayland Layering**: `winit` does not support `AlwaysOnTop` on native Wayland surfaces. When `DISPLAY` is available, GameLap clears `WAYLAND_DISPLAY` on startup to run via X11/XWayland and sends EWMH `_NET_WM_STATE_ABOVE` and `_NET_WM_STATE_STICKY` hints so the overlay remains on top of borderless windows.
-- **Background Telemetry**: System metrics, network rates, `1.1.1.1` latency checks, NVML GPU queries, and `playerctl` metadata all run on a dedicated worker thread so the UI never blocks.
-- **Global Hotkeys**: An `x11rb` keymap listener polls `Ctrl+F4` through `Ctrl+F12` in the background, allowing you to unlock click-through mode (`Ctrl+F10`) even while mouse passthrough is enabled.
+- **Cross-Platform Backend (`mod platform`)**:
+  - **Linux**: Runs via X11/XWayland when `DISPLAY` is set (`WAYLAND_DISPLAY` cleared for `winit` `AlwaysOnTop`), sends EWMH `_NET_WM_STATE_ABOVE` + `_NET_WM_STATE_STICKY`, polls `Ctrl+F4`–`Ctrl+F12` via `x11rb`, and reads `playerctl` / `pactl` / `/sys/class/*`.
+  - **Windows**: Uses `GetAsyncKeyState` for global hotkeys, `GetSystemPowerStatus` for battery, `EnumWindows` for Spotify and browser media titles, and `keybd_event` for media/mute keys.
+- **Background Telemetry**: System metrics, network rates, `1.1.1.1` latency checks, NVML GPU queries, and media polling all run on a dedicated worker thread so the UI never blocks.
 
-## Dependencies
-System tools used for optional features:
+## Linux Optional Dependencies
 - `playerctl` for Spotify and browser media detection/controls
 - `pactl` or `amixer` for audio mute
 - `grim`, `gnome-screenshot`, `xfce4-screenshooter`, `scrot`, or `import` for screenshots
@@ -16,7 +16,7 @@ System tools used for optional features:
 ## Hotkeys
 | Shortcut | Action |
 | :--- | :--- |
-| `Ctrl+F4` | Save a screenshot to `~/Pictures/GameLap/` |
+| `Ctrl+F4` | Save a screenshot (`~/Pictures/GameLap/` or `Pictures\GameLap\`) |
 | `Ctrl+F5` | Mute or unmute system volume |
 | `Ctrl+F6` / `Ctrl+F7` / `Ctrl+F8` | Previous / Next / Play-Pause media |
 | `Ctrl+F9` | Show or hide the overlay |
@@ -28,7 +28,6 @@ System tools used for optional features:
 ```bash
 cd gamelap_linux_rs
 cargo build --release
-./target/release/gamelap_linux_rs
 ```
-
-Window coordinates are saved to `~/.config/gamelap/config.json`.
+- **Linux**: `./target/release/gamelap_linux_rs` (position saved to `~/.config/gamelap/config.json`)
+- **Windows**: `.\target\release\gamelap_linux_rs.exe` (position saved to `%APPDATA%\GameLap\config.json`; requires Visual Studio C++ Build Tools and Smart App Control disabled or a trusted code-signing certificate)

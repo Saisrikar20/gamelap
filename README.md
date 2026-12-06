@@ -4,7 +4,7 @@ GameLap is a lightweight, always-on-top system and media overlay for gaming lapt
 
 The repository includes two implementations:
 - **Windows (`overlay.py`)**: Built with Python and PySide6.
-- **Linux (`gamelap_linux_rs/`)**: A native Rust port using `eframe`/`egui`, `nvml-wrapper`, and `x11rb`.
+- **Cross-Platform Rust (`gamelap_linux_rs/`)**: A native Rust port for both **Linux and Windows** using `eframe`/`egui`, `nvml-wrapper`, and `sysinfo` (with `x11rb` on Linux and `windows-sys` on Windows).
 
 ## What It Shows
 - **System Telemetry**: CPU load, clock speed, and temperature; RAM usage; NVIDIA GPU utilization and temperature; battery percentage and AC status; network download speed and latency (`1.1.1.1` ping); and live FPS when RivaTuner Statistics Server (RTSS) is running on Windows.
