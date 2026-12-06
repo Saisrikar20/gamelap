@@ -1,37 +1,34 @@
-# GameLap Overlay (Linux — Native Rust)
+# GameLap (Linux Rust Port)
 
-A **1:1 native Rust (`eframe` / `egui` + `nvml-wrapper` + `x11rb`)** port of GameLap Overlay for Linux, delivering the exact same glassmorphic pill HUD, vector icons, media detection, global hotkeys, and gaming diagnostics with native compiled performance.
+A native Rust port of GameLap for Linux desktops, built with `eframe`/`egui`, `sysinfo`, `nvml-wrapper`, and `x11rb`.
 
-## Performance Advantage (Rust vs. Python)
-| Metric | **GameLap (Linux Rust)** | **GameLap (Windows Python)** |
-| :--- | :--- | :--- |
-| **Binary** | Single native compiled binary | Python 3.14 + PySide6 runtime |
-| **RAM Footprint** | **~10 – 18 MB** | 72.7 MB (measured) |
-| **CPU Overhead** | **< 0.2% steady-state** | ~1% steady-state |
-| **GPU Telemetry** | **In-process NVML (`< 0.5 ms`)** | `nvidia-smi` subprocess (`~50–150 ms`) |
+## Architecture Notes
+- **X11 / XWayland Layering**: `winit` does not support `AlwaysOnTop` on native Wayland surfaces. When `DISPLAY` is available, GameLap clears `WAYLAND_DISPLAY` on startup to run via X11/XWayland and sends EWMH `_NET_WM_STATE_ABOVE` and `_NET_WM_STATE_STICKY` hints so the overlay remains on top of borderless windows.
+- **Background Telemetry**: System metrics, network rates, `1.1.1.1` latency checks, NVML GPU queries, and `playerctl` metadata all run on a dedicated worker thread so the UI never blocks.
+- **Global Hotkeys**: An `x11rb` keymap listener polls `Ctrl+F4` through `Ctrl+F12` in the background, allowing you to unlock click-through mode (`Ctrl+F10`) even while mouse passthrough is enabled.
 
-## Features
-- **Always-On-Top & Click-Through**: Runs on X11/XWayland with EWMH `_NET_WM_STATE_ABOVE` + `_NET_WM_STATE_STICKY` and `MousePassthrough` locking.
-- **Tinted Metric Badges & Vector Icons**: Anti-aliased `egui::Painter` icons for CPU (`% GHz Temp°`), RAM (`%`), GPU (`% Temp°`), Battery (`AC/BAT %`), and Network (`↓rate + ping ms`).
-- **Media Detection (`playerctl`)**: Shows Spotify (`[MM:SS]` + real or fallback progress bar) and browser videos (YouTube, Twitch, Netflix, etc. with colored media badges), auto-hidden when idle.
-- **Actionable Diagnostics (`Ctrl+F11`)**: Multi-color rich-text health advice (`On Battery`, `GPU Hot`, `High RAM`, `CPU-Bound`, `GPU-Maxed`, or `Optimal`) that auto-hides after 60s.
-- **Expanded Task-Manager View (`Ctrl+F12`)**: Top 5 processes by RAM + upload/download speeds.
-- **Saved Position**: Persists window coordinates in `~/.config/gamelap/config.json`.
+## Dependencies
+System tools used for optional features:
+- `playerctl` for Spotify and browser media detection/controls
+- `pactl` or `amixer` for audio mute
+- `grim`, `gnome-screenshot`, `xfce4-screenshooter`, `scrot`, or `import` for screenshots
 
-## Hotkeys & Toolbar
-| Hotkey | Action |
+## Hotkeys
+| Shortcut | Action |
 | :--- | :--- |
-| `Ctrl+F4` | Take Screenshot (`~/Pictures/GameLap/`) |
-| `Ctrl+F5` | Mute / Unmute System Volume (`pactl`/`amixer`) |
-| `Ctrl+F6` / `F7` / `F8` | Previous / Next / Play-Pause Media (`playerctl`) |
-| `Ctrl+F9` | Show / Hide Overlay |
-| `Ctrl+F10` | Toggle **Locked** (click-through) / **Drag** + Icon Toolbar |
-| `Ctrl+F11` | Actionable Gaming Diagnostics (auto-hides in 60s) |
-| `Ctrl+F12` | Toggle Compact / Expanded Task-Manager view |
+| `Ctrl+F4` | Save a screenshot to `~/Pictures/GameLap/` |
+| `Ctrl+F5` | Mute or unmute system volume |
+| `Ctrl+F6` / `Ctrl+F7` / `Ctrl+F8` | Previous / Next / Play-Pause media |
+| `Ctrl+F9` | Show or hide the overlay |
+| `Ctrl+F10` | Toggle click-through lock and icon toolbar |
+| `Ctrl+F11` | Show quick system diagnostics (auto-hides in 60s) |
+| `Ctrl+F12` | Toggle compact and expanded views |
 
-## Build & Run
+## Build and Run
 ```bash
 cd gamelap_linux_rs
 cargo build --release
 ./target/release/gamelap_linux_rs
 ```
+
+Window coordinates are saved to `~/.config/gamelap/config.json`.
