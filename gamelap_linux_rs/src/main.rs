@@ -216,7 +216,41 @@ fn run_diagnostics(
     )
 }
 
-fn badge(ui: &mut egui::Ui, tint: egui::Color32, label_color: egui::Color32, tag: &str, val: &str) {
+fn draw_metric_icon(ui: &mut egui::Ui, kind: &str, color: egui::Color32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
+    let p = ui.painter();
+    let stroke = egui::Stroke::new(1.3, color);
+    let ox = rect.min.x;
+    let oy = rect.min.y;
+    match kind {
+        "cpu" => {
+            p.rect_stroke(egui::Rect::from_min_size(egui::pos2(ox + 3.5, oy + 3.5), egui::vec2(7.0, 7.0)), 1.5, stroke, egui::StrokeKind::Middle);
+            p.rect_stroke(egui::Rect::from_min_size(egui::pos2(ox + 5.5, oy + 5.5), egui::vec2(3.0, 3.0)), 0.0, stroke, egui::StrokeKind::Middle);
+        }
+        "ram" => {
+            p.rect_stroke(egui::Rect::from_min_size(egui::pos2(ox + 1.5, oy + 4.0), egui::vec2(11.0, 6.0)), 1.2, stroke, egui::StrokeKind::Middle);
+            for x in [4.0, 7.0, 10.0] {
+                p.line_segment([egui::pos2(ox + x, oy + 5.5), egui::pos2(ox + x, oy + 8.5)], stroke);
+            }
+        }
+        "gpu" => {
+            p.rect_stroke(egui::Rect::from_min_size(egui::pos2(ox + 1.5, oy + 3.0), egui::vec2(11.0, 8.0)), 1.5, stroke, egui::StrokeKind::Middle);
+            p.circle_stroke(egui::pos2(ox + 7.0, oy + 7.0), 2.5, stroke);
+        }
+        "bat" => {
+            p.rect_stroke(egui::Rect::from_min_size(egui::pos2(ox + 1.5, oy + 4.0), egui::vec2(9.5, 6.0)), 1.2, stroke, egui::StrokeKind::Middle);
+            p.line_segment([egui::pos2(ox + 12.0, oy + 5.5), egui::pos2(ox + 12.0, oy + 8.5)], stroke);
+            p.rect_filled(egui::Rect::from_min_size(egui::pos2(ox + 3.0, oy + 5.5), egui::vec2(5.5, 3.0)), 0.0, color);
+        }
+        _ => {
+            p.line_segment([egui::pos2(ox + 7.0, oy + 2.0), egui::pos2(ox + 7.0, oy + 11.0)], stroke);
+            p.line_segment([egui::pos2(ox + 4.0, oy + 8.0), egui::pos2(ox + 7.0, oy + 11.0)], stroke);
+            p.line_segment([egui::pos2(ox + 10.0, oy + 8.0), egui::pos2(ox + 7.0, oy + 11.0)], stroke);
+        }
+    }
+}
+
+fn badge(ui: &mut egui::Ui, tint: egui::Color32, label_color: egui::Color32, kind: &str, val: &str) {
     egui::Frame::NONE
         .fill(tint)
         .corner_radius(7.0)
@@ -224,7 +258,7 @@ fn badge(ui: &mut egui::Ui, tint: egui::Color32, label_color: egui::Color32, tag
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                ui.colored_label(label_color, egui::RichText::new(tag).strong().size(10.0));
+                draw_metric_icon(ui, kind, label_color);
                 ui.label(
                     egui::RichText::new(val)
                         .monospace()
@@ -385,23 +419,23 @@ impl eframe::App for GameLapLinux {
                         } else {
                             format!("{:.0}%", self.cpu_pct)
                         };
-                        badge(ui, egui::Color32::from_rgba_unmultiplied(56, 189, 248, 30), egui::Color32::from_rgb(56, 189, 248), "CPU", &cpu_val);
-                        badge(ui, egui::Color32::from_rgba_unmultiplied(167, 139, 250, 30), egui::Color32::from_rgb(167, 139, 250), "RAM", &format!("{:.0}%", self.ram_pct));
+                        badge(ui, egui::Color32::from_rgba_unmultiplied(56, 189, 248, 30), egui::Color32::from_rgb(56, 189, 248), "cpu", &cpu_val);
+                        badge(ui, egui::Color32::from_rgba_unmultiplied(167, 139, 250, 30), egui::Color32::from_rgb(167, 139, 250), "ram", &format!("{:.0}%", self.ram_pct));
                         if let Some(gp) = self.gpu_pct {
                             let gv = match self.gpu_temp {
                                 Some(t) => format!("{:.0}% {:.0}°", gp, t),
                                 None => format!("{:.0}%", gp),
                             };
-                            badge(ui, egui::Color32::from_rgba_unmultiplied(52, 211, 153, 30), egui::Color32::from_rgb(52, 211, 153), "GPU", &gv);
+                            badge(ui, egui::Color32::from_rgba_unmultiplied(52, 211, 153, 30), egui::Color32::from_rgb(52, 211, 153), "gpu", &gv);
                         }
                         if !self.bat_str.is_empty() {
-                            badge(ui, egui::Color32::from_rgba_unmultiplied(251, 191, 36, 30), egui::Color32::from_rgb(251, 191, 36), "PWR", &self.bat_str);
+                            badge(ui, egui::Color32::from_rgba_unmultiplied(251, 191, 36, 30), egui::Color32::from_rgb(251, 191, 36), "bat", &self.bat_str);
                         }
                         let net_val = match self.ping_ms {
                             Some(ms) => format!("{} {}ms", self.dl_str, ms),
                             None => self.dl_str.clone(),
                         };
-                        badge(ui, egui::Color32::from_rgba_unmultiplied(148, 163, 184, 26), egui::Color32::from_rgb(148, 163, 184), "NET", &net_val);
+                        badge(ui, egui::Color32::from_rgba_unmultiplied(148, 163, 184, 26), egui::Color32::from_rgb(148, 163, 184), "net", &net_val);
                     });
                 }
 
@@ -441,12 +475,19 @@ impl eframe::App for GameLapLinux {
                     if ui.small_button("Mute").clicked() {
                         let _ = Command::new("pactl").args(["set-sink-mute", "@DEFAULT_SINK@", "toggle"]).spawn();
                     }
+                    if ui.small_button("Cap").clicked() {
+                        let _ = Command::new("sh").args(["-c", "grim ~/Pictures/gamelap_$(date +%s).png || gnome-screenshot -f ~/Pictures/gamelap_$(date +%s).png || scrot ~/Pictures/gamelap_%s.png"]).spawn();
+                    }
                     if ui.small_button("Eval").clicked() {
                         self.diag_text = Some(run_diagnostics(self.cpu_pct, self.ram_pct, self.gpu_pct, self.gpu_temp, self.on_battery, &self.top_procs));
                         self.diag_expires = Instant::now() + Duration::from_secs(60);
                     }
                     if ui.small_button(if self.expanded { "Compact" } else { "Expand" }).clicked() {
                         self.expanded = !self.expanded;
+                    }
+                    if ui.small_button("Lock").clicked() {
+                        self.locked = !self.locked;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::MousePassthrough(self.locked));
                     }
                 });
             });
