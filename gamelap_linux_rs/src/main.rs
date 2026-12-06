@@ -1,4 +1,6 @@
 use eframe::egui;
+use nvml_wrapper::enum_wrappers::device::TemperatureSensor;
+use nvml_wrapper::Nvml;
 use std::net::{SocketAddr, TcpStream};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -93,16 +95,13 @@ fn measure_ping_ms() -> Option<u128> {
     Some(t0.elapsed().as_millis())
 }
 
-fn query_gpu() -> (Option<f32>, Option<f32>) {
-    if let Ok(out) = Command::new("nvidia-smi")
-        .args(["--query-gpu=utilization.gpu,temperature.gpu", "--format=csv,noheader,nounits"])
-        .output()
-    {
-        if out.status.success() {
-            let s = String::from_utf8_lossy(&out.stdout);
-            let parts: Vec<&str> = s.trim().split(',').collect();
-            if parts.len() >= 2 {
-                return (parts[0].trim().parse().ok(), parts[1].trim().parse().ok());
+fn query_gpu(nvml: Option<&Nvml>) -> (Option<f32>, Option<f32>) {
+    if let Some(n) = nvml {
+        if let Ok(dev) = n.device_by_index(0) {
+            let load = dev.utilization_rates().ok().map(|u| u.gpu as f32);
+            let temp = dev.temperature(TemperatureSensor::Gpu).ok().map(|t| t as f32);
+            if load.is_some() || temp.is_some() {
+                return (load, temp);
             }
         }
     }
@@ -216,6 +215,36 @@ fn run_diagnostics(
     )
 }
 
+fn draw_media_logo(ui: &mut egui::Ui, source: &str) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+    let p = ui.painter();
+    let c = rect.center();
+    if source == "spotify" {
+        p.circle_filled(c, 7.0, egui::Color32::from_rgb(29, 185, 84));
+        let dark = egui::Stroke::new(1.3, egui::Color32::from_rgb(11, 15, 20));
+        for dy in [-2.0_f32, 0.2, 2.4] {
+            p.line_segment([egui::pos2(c.x - 3.5, c.y + dy), egui::pos2(c.x + 3.5, c.y + dy - 0.5)], dark);
+        }
+    } else {
+        let col = match source {
+            "youtube" => egui::Color32::from_rgb(255, 0, 0),
+            "twitch" => egui::Color32::from_rgb(145, 70, 255),
+            "netflix" => egui::Color32::from_rgb(229, 9, 20),
+            _ => egui::Color32::from_rgb(56, 189, 248),
+        };
+        p.rect_filled(egui::Rect::from_center_size(c, egui::vec2(14.0, 11.0)), 3.0, col);
+        p.add(egui::Shape::convex_polygon(
+            vec![
+                egui::pos2(c.x - 2.0, c.y - 3.0),
+                egui::pos2(c.x - 2.0, c.y + 3.0),
+                egui::pos2(c.x + 3.0, c.y),
+            ],
+            egui::Color32::WHITE,
+            egui::Stroke::NONE,
+        ));
+    }
+}
+
 fn draw_metric_icon(ui: &mut egui::Ui, kind: &str, color: egui::Color32) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
     let p = ui.painter();
@@ -298,7 +327,8 @@ impl eframe::App for GameLapLinux {
                 0.0
             };
 
-            let (gp, gt) = query_gpu();
+            let nvml = Nvml::init().ok();
+            let (gp, gt) = query_gpu(nvml.as_ref());
             self.gpu_pct = gp;
             self.gpu_temp = gt;
             let (bs, on_bat) = query_battery();
@@ -442,6 +472,7 @@ impl eframe::App for GameLapLinux {
                 if !self.media_title.is_empty() {
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
+                        draw_media_logo(ui, &self.media_source);
                         let col = match self.media_source.as_str() {
                             "spotify" => egui::Color32::from_rgb(29, 185, 84),
                             "youtube" => egui::Color32::from_rgb(248, 113, 113),
